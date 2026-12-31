@@ -2024,13 +2024,9 @@ func (c *Coordinator) agentChannel(callID, agentID uuid.UUID) (string, error) {
 // dialled from a phone, a queue offer — whether or not anybody is signed in
 // there (#284).
 //
-// Only on a leg the switch created outbound. The same function also writes
-// dialed_user onto the *calling* channel the moment it bridges, so a caller's
-// leg acquires its callee's extension mid-call; reading it off an inbound leg
-// would put a customer at a phone they only dialled. Every leg is adopted from
-// its CHANNEL_CREATE, before any bridge of its own, but the direction is what
-// makes that more than a matter of timing. A carrier caller whose number
-// resembles an extension has neither variable, so it stays at no phone (#105).
+// Only on a called leg (isCalledLeg): on a calling leg dialed_user names the
+// phone it dialled. A carrier caller whose number resembles an extension has
+// neither variable, so it stays at no phone (#105).
 //
 // Deliberately not a lookup. Asking the agent service would reintroduce the
 // dependency this exists to break, and the leg is the more direct witness:
@@ -2040,23 +2036,37 @@ func managedExtensionOf(ev SwitchEvent) string {
 	if ext := ev.Raw.Variable("aicc_extension"); ext != "" {
 		return ext
 	}
-	if ev.Direction == DirectionOutbound {
+	if isCalledLeg(ev) {
 		return ev.Raw.Variable("dialed_user")
 	}
 	return ""
+}
+
+// isCalledLeg reports whether dialed_user and the destination of a leg name
+// the end the leg itself is at: the switch raised it, and it has not called an
+// extension since.
+//
+// The user endpoint writes dialed_user on the *calling* channel as well the
+// moment that bridges to user/<extension>. A leg followed live is read at its
+// CHANNEL_CREATE, before any bridge of its own; one adopted after a restart is
+// read from a dump taken after it (#1202). The direction alone does not tell
+// the two apart: the agent's leg of a click-to-dial, and a customer we dialled
+// and then transferred to an extension, are outbound and calling. The dialplan
+// rule that calls an extension (aicc_internal) exports the calling channel's id
+// as aicc_parent_channel, so the calling leg is the one that carries its own.
+func isCalledLeg(ev SwitchEvent) bool {
+	return ev.Direction == DirectionOutbound && ev.Raw.Variable("aicc_parent_channel") != ev.ChannelID
 }
 
 // agentForLeg reports whether a new leg belongs to a signed-in agent, and to
 // which one.
 //
 // An inbound leg belongs to an agent only through what our own switch stamped
-// on it: dialed_user (the user endpoint wrote the managed extension it
-// resolved on a leg raised towards one) or aicc_extension (an authenticated
-// phone's own INVITE, stamped by the directory, or a click-to-dial leg our
-// originate raised). Its ANI never decides. A carrier chooses the caller id,
-// and a caller whose number matches a signed-in extension is a customer at no
-// phone of ours, not the agent at that extension (#110). This holds in every
-// dialplan context, not only public.
+// on it: aicc_extension (an authenticated phone's own INVITE, stamped by the
+// directory). Its ANI never decides. A carrier chooses the caller id, and a
+// caller whose number matches a signed-in extension is a customer at no phone
+// of ours, not the agent at that extension (#110). This holds in every dialplan
+// context, not only public.
 //
 // An agent owns one extension, so a leg belongs to whoever is sitting at the
 // end the leg is at — and which end that is depends on who raised it. The
@@ -2065,8 +2075,8 @@ func managedExtensionOf(ev SwitchEvent) string {
 // the person they dialled: both legs of an internal call then carry the same
 // agent id, the cockpit takes whichever party comes first, and the one being
 // rung is shown their caller's leg — "Calling out", dialling, on the screen of
-// somebody whose phone is ringing (owner-reported 2026-08-22, live). So an
-// outbound leg also matches on its destination; an inbound leg does not.
+// somebody whose phone is ringing (owner-reported 2026-08-22, live). So only
+// a called leg (isCalledLeg) matches on dialed_user and its destination.
 //
 // The dialled number is not a reliable key either. A browser softphone
 // registers with a random contact user, so a leg dialled at user/1001 arrives
@@ -2078,12 +2088,13 @@ func (c *Coordinator) agentForLeg(ctx context.Context, ev SwitchEvent) (agentID 
 	if c.agents == nil {
 		return uuid.Nil, "", false
 	}
-	candidates := []string{
-		ev.Raw.Variable("dialed_user"),
-		ev.Raw.Variable("aicc_extension"),
-	}
-	if ev.Direction == DirectionOutbound {
-		candidates = append(candidates, ev.DestinationNumber)
+	candidates := []string{ev.Raw.Variable("aicc_extension")}
+	if isCalledLeg(ev) {
+		candidates = []string{
+			ev.Raw.Variable("dialed_user"),
+			ev.Raw.Variable("aicc_extension"),
+			ev.DestinationNumber,
+		}
 	}
 	for _, candidate := range candidates {
 		if candidate == "" {

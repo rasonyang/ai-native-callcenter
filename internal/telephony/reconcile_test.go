@@ -102,6 +102,11 @@ func TestAYoungLegListedAsDownIsStillRead(t *testing.T) {
 // every row in the given application state and every dump returned by id.
 func adoptDumps(t *testing.T, application string, dumps ...map[string]string) (*Registry, []LiveChannel) {
 	t.Helper()
+	return adoptDumpsWith(t, noAgents{}, application, dumps...)
+}
+
+func adoptDumpsWith(t *testing.T, agents AgentLookup, application string, dumps ...map[string]string) (*Registry, []LiveChannel) {
+	t.Helper()
 	var rows []string
 	byID := make(map[string]string, len(dumps))
 	for _, d := range dumps {
@@ -124,12 +129,83 @@ func adoptDumps(t *testing.T, application string, dumps ...map[string]string) (*
 	}}
 	registry := NewRegistry(nullPublisher{})
 	t.Cleanup(registry.Shutdown)
-	c := NewCoordinator(registry, NewAdapter(cmd, "aicc.test"), noAgents{}, nullPublisher{})
+	c := NewCoordinator(registry, NewAdapter(cmd, "aicc.test"), agents, nullPublisher{})
 	live, err := c.AdoptLiveChannels(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return registry, live
+}
+
+// The switch writes dialed_user on the calling leg too once it bridges to
+// user/<extension>, so a dump taken after the bridge has it on both legs. Only
+// the leg raised towards that extension is at it, whichever way the calling leg
+// came to be (#1202).
+func TestAnAdoptedCallingLegIsNotTakenForTheAgentItDialled(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		caller          map[string]string
+		callerAgent     *uuid.UUID
+		callerExtension string
+	}{
+		{"an outside caller sent to an extension", map[string]string{
+			"Call-Direction": "inbound", "Caller-ANI": "13800138000",
+		}, nil, ""},
+		{"an internal call", map[string]string{
+			"Call-Direction": "inbound", "Caller-ANI": otherExtension,
+			"variable_aicc_extension": otherExtension,
+		}, &otherAgentID, otherExtension},
+		{"an internal call placed with click-to-dial", map[string]string{
+			"Call-Direction": "outbound", "Caller-ANI": agentExtension,
+			"variable_aicc_extension": otherExtension, "variable_aicc_placed_by": PlacedByDial,
+		}, &otherAgentID, otherExtension},
+		{"a customer we dialled, transferred to an extension", map[string]string{
+			"Call-Direction": "outbound", "Caller-ANI": "95001",
+		}, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			callID := uuid.Must(uuid.NewV7())
+			callerID, agentID := uuid.NewString(), uuid.NewString()
+			caller := map[string]string{
+				"Unique-ID": callerID, "Other-Leg-Unique-ID": agentID,
+				"Caller-Context": "aicc", "Caller-Destination-Number": agentExtension, "Answer-State": "answered",
+				"variable_aicc_call_id": callID.String(), "variable_dialed_user": agentExtension,
+				"variable_aicc_parent_channel": callerID, // exported, so on both legs
+			}
+			maps.Copy(caller, tc.caller)
+			agent := map[string]string{
+				"Unique-ID": agentID, "Other-Leg-Unique-ID": callerID, "Call-Direction": "outbound",
+				"Caller-Context": "aicc", "Caller-Destination-Number": agentExtension, "Answer-State": "answered",
+				"variable_aicc_call_id": callID.String(), "variable_dialed_user": agentExtension,
+				"variable_aicc_parent_channel": callerID,
+			}
+			registry, _ := adoptDumpsWith(t, &presenceCalls{}, "bridge", caller, agent)
+			snap, err := registry.Snapshot(callID)
+			if err != nil {
+				t.Fatalf("snapshot: %v", err)
+			}
+			want := map[string]*uuid.UUID{callerID: tc.callerAgent, agentID: &testAgentID}
+			wantExtension := map[string]string{callerID: tc.callerExtension, agentID: agentExtension}
+			for _, p := range snap.Parties {
+				w, ok := want[p.ChannelID]
+				if !ok {
+					continue
+				}
+				delete(want, p.ChannelID)
+				if (p.AgentID == nil) != (w == nil) || (w != nil && *p.AgentID != *w) {
+					t.Errorf("leg %s has agent %v, want %v", p.ChannelID, p.AgentID, w)
+				}
+				if p.ExtensionNumber != wantExtension[p.ChannelID] {
+					t.Errorf("leg %s is at extension %q, want %q", p.ChannelID, p.ExtensionNumber, wantExtension[p.ChannelID])
+				}
+			}
+			if len(want) != 0 {
+				t.Errorf("legs not adopted: %v (parties %+v)", want, snap.Parties)
+			}
+		})
+	}
 }
 
 func originatorOf(t *testing.T, snap Snapshot) *PartySnapshot {
