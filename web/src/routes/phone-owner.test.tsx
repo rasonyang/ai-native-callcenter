@@ -300,7 +300,7 @@ describe('Supervise / Agents and the supervisor’s own phone', () => {
     expect(requested(backend, 'POST', '/agent/sip-session')).toEqual([])
   })
 
-  it('offers the three modes on a registered phone, and Start rings it', async () => {
+  it('offers the three modes on a registered phone, and one press rings it', async () => {
     const { backend, user } = renderApp(
       '/supervisor/agents',
       { ...roster(), presence: supervisorPresence({ isDeviceRegistered: true, deviceAccount: '1001' }) },
@@ -317,14 +317,13 @@ describe('Supervise / Agents and the supervisor’s own phone', () => {
     expect(avatarDot()).toHaveAttribute('title', 'Phone registered')
 
     await user.click(screen.getByRole('button', { name: LISTEN }))
-    const popover = await screen.findByRole('dialog')
-    await user.click(within(popover).getByRole('button', { name: 'Start' }))
 
     await waitFor(() =>
       expect(requested(backend, 'POST', `/calls/${CALL_ID}/monitor`)).toEqual([
         expect.objectContaining({ body: { mode: 'LISTEN', agentId: WEI_ID } }),
       ]),
     )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('does not flash a warning while the supervisor’s presence is still loading', async () => {

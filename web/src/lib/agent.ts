@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
 import { CDRS_KEY, type Disposition } from './ledger'
@@ -10,6 +10,7 @@ import {
   type CallSnapshot,
   type CurrentWrapUp,
   type MonitorRequest,
+  type Monitoring,
   type NotReadyReason,
   type WrapUpRequest,
 } from './api'
@@ -122,16 +123,27 @@ export function useRoster(enabled: boolean) {
   })
 }
 
+const MONITOR_KEY = ['calls', 'monitor'] as const
+
 /**
  * Listen to, whisper into or join an agent's call. The phone it rings is the
  * supervisor's own, resolved by the server — there is nothing to ask and
  * nothing to remember. A second call ends the leg the first one raised, which
  * is how a mode is changed.
+ *
+ * The request counts as pending until the state it began has been read: the
+ * 202 is back within the span of a double click, and the event may not be.
+ * Requests go out one after the other, so that the last press is the one that
+ * holds.
  */
 export function useMonitorCall() {
+  const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: MONITOR_KEY,
+    scope: { id: 'monitor' },
     mutationFn: ({ callId, ...body }: { callId: string } & MonitorRequest) =>
       callApi.monitor(callId, body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: MONITORING_KEY }),
   })
 }
 
@@ -151,6 +163,21 @@ export function useMonitoring(enabled: boolean) {
       state.data && state.data.state !== 'FAILED' ? MONITORING_POLL_MS : false,
     queryFn: async () => (await callApi.monitoring()) ?? null,
   })
+}
+
+/**
+ * What this account asked for last while that request is out, otherwise what is
+ * connecting or up. Read from the caches at the press and not from the last
+ * render, which two clicks in a row can both be ahead of.
+ */
+export function latestMonitoring(queryClient: QueryClient) {
+  const asked = queryClient
+    .getMutationCache()
+    .findAll({ mutationKey: MONITOR_KEY, status: 'pending' })
+    .at(-1)
+  if (asked) return asked.state.variables as { callId: string } & MonitorRequest
+  const monitoring = queryClient.getQueryData<Monitoring | null>(MONITORING_KEY)
+  return monitoring?.state === 'FAILED' ? undefined : monitoring
 }
 
 /** Takes this account off the call it monitors. */

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useState } from 'react'
@@ -15,7 +16,10 @@ import {
 } from '@/components/table'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { useElapsedSec, useForceLogout, useMonitorCall, usePresence, useRoster } from '@/lib/agent'
+import {
+  latestMonitoring, useElapsedSec, useForceLogout, useMonitorCall, useMonitoring, usePresence,
+  useRoster,
+} from '@/lib/agent'
 import type { Availability, MonitorMode, Presence, RosterEntry } from '@/lib/api'
 import { formatDuration } from '@/lib/utils'
 
@@ -43,6 +47,9 @@ function AgentRoster() {
   const { data: presence } = usePresence(true)
   const monitorBlock = monitorBlockOf(presence)
   const phoneChip = usePhoneChip(presence)
+  // One for the page: a supervisor has one phone, and only the latest press can
+  // have been refused.
+  const monitor = useMonitorCall()
 
   const all = data?.items ?? []
   const needle = filter.trim().toLowerCase()
@@ -121,7 +128,7 @@ function AgentRoster() {
             <TableMessage colSpan={6}>{t('supervisor.noAgents')}</TableMessage>
           )}
           {rows.map((row) => (
-            <AgentRow key={row.agentId} row={row} monitorBlock={monitorBlock} />
+            <AgentRow key={row.agentId} row={row} monitorBlock={monitorBlock} monitor={monitor} />
           ))}
         </TBody>
       </DataTable>
@@ -138,7 +145,15 @@ function AgentRoster() {
   )
 }
 
-function AgentRow({ row, monitorBlock }: { row: RosterEntry; monitorBlock?: MonitorBlock }) {
+function AgentRow({
+  row,
+  monitorBlock,
+  monitor,
+}: {
+  row: RosterEntry
+  monitorBlock?: MonitorBlock
+  monitor: MonitorCall
+}) {
   const { t } = useTranslation()
   const elapsedSec = useElapsedSec(row.enteredAt)
   const forceLogout = useForceLogout()
@@ -168,7 +183,14 @@ function AgentRow({ row, monitorBlock }: { row: RosterEntry; monitorBlock?: Moni
         )}
       </Td>
       <Td align="right">
-        {row.isOnCall && row.currentCallId && <MonitorButtons row={row} block={monitorBlock} />}
+        {row.isOnCall && row.currentCallId && (
+          <MonitorButtons
+            agentId={row.agentId}
+            callId={row.currentCallId}
+            block={monitorBlock}
+            monitor={monitor}
+          />
+        )}
         {row.state !== 'LOGGED_OUT' && (
           <Popover.Root>
             <Popover.Trigger asChild>
@@ -242,39 +264,55 @@ function monitorBlockOf(presence: Presence | null | undefined): MonitorBlock | u
   return 'phoneUnregistered'
 }
 
+type MonitorCall = ReturnType<typeof useMonitorCall>
+
 /**
  * Listen / whisper / barge. Rendered only while the agent is on a call: with
  * no leg to attach to there is nothing to offer, and a row of greyed icons
  * would only say so at length.
  *
- * One click is the whole gesture — the phone that rings is the supervisor's
- * own and the server knows which it is. The popover exists to say what the
- * mode does before it happens, and to carry a refusal when the switch has one.
- * A supervisor whose phone cannot ring gets the buttons disabled, with the
- * reason (`block`) said on the page and on hover.
+ * One press is the whole gesture: the phone that rings is the supervisor's own
+ * and the server knows which it is. What is running, and the way out of it, is
+ * the topbar's strip. The popover only carries a refusal. A supervisor whose
+ * phone cannot ring gets the buttons disabled, with the reason (`block`) said
+ * on the page and on hover.
+ *
+ * A press on the mode that already runs here sends nothing. Every request ends
+ * the leg at the supervisor's phone first, so the second click of a double
+ * click would take down the leg the first one has just started.
  */
-function MonitorButtons({ row, block }: { row: RosterEntry; block?: MonitorBlock }) {
+function MonitorButtons({
+  agentId,
+  callId,
+  block,
+  monitor,
+}: {
+  agentId: string
+  callId: string
+  block?: MonitorBlock
+  monitor: MonitorCall
+}) {
   const { t } = useTranslation()
-  const monitor = useMonitorCall()
-  const [mode, setMode] = useState<MonitorMode | null>(null)
-  const callId = row.currentCallId
+  const queryClient = useQueryClient()
+  // The shell reads it and keeps it current; this only looks.
+  const { data: monitoring } = useMonitoring(false)
+  const isHere = (it: { callId: string; agentId?: string } | null | undefined) =>
+    it?.callId === callId && it.agentId === agentId
+  const running =
+    monitoring && monitoring.state !== 'FAILED' && isHere(monitoring) ? monitoring.mode : undefined
 
-  const start = () => {
-    if (!mode || !callId) return
-    monitor.mutate(
-      { callId, mode, agentId: row.agentId },
-      { onSuccess: () => setMode(null) },
-    )
+  const press = (mode: MonitorMode) => {
+    const latest = latestMonitoring(queryClient)
+    if (!isHere(latest) || latest?.mode !== mode) monitor.mutate({ callId, mode, agentId })
+    // A reason still showing goes with any press.
+    else if (monitor.isError) monitor.reset()
   }
 
   return (
     <Popover.Root
-      open={mode !== null}
+      open={monitor.isError && isHere(monitor.variables)}
       onOpenChange={(open) => {
-        if (!open) {
-          setMode(null)
-          monitor.reset()
-        }
+        if (!open) monitor.reset()
       }}
     >
       <Popover.Anchor asChild>
@@ -284,15 +322,15 @@ function MonitorButtons({ row, block }: { row: RosterEntry; block?: MonitorBlock
           className="inline-flex"
           title={block ? t(`supervisor.monitor.${block}`) : undefined}
         >
-          {MONITOR_MODES.map(({ mode: m, Icon }) => (
+          {MONITOR_MODES.map(({ mode, Icon }) => (
             <Button
-              key={m}
+              key={mode}
               size="icon-sm"
               variant="ghost"
-              disabled={!callId || block !== undefined}
-              aria-pressed={mode === m}
-              title={t(`supervisor.monitor.${m}`)}
-              onClick={() => setMode(m)}
+              disabled={block !== undefined}
+              aria-pressed={running === mode}
+              title={t(`supervisor.monitor.${mode}`)}
+              onClick={() => press(mode)}
             >
               <Icon />
             </Button>
@@ -301,36 +339,17 @@ function MonitorButtons({ row, block }: { row: RosterEntry; block?: MonitorBlock
       </Popover.Anchor>
       <Popover.Portal>
         <Popover.Content
+          role="alert"
           align="end"
           sideOffset={4}
-          className="z-50 w-72 rounded-md border bg-popover p-3 text-sm shadow-md"
+          // The focus stays on the button that was pressed.
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          // A roster that is read again may move the row, and the focus with it.
+          onFocusOutside={(event) => event.preventDefault()}
+          className="z-50 w-72 rounded-md border bg-popover p-3 text-xs shadow-md"
+          style={{ color: 'var(--state-breach)' }}
         >
-          {mode && (
-            <>
-              <p className="mb-1 font-medium">{t(`supervisor.monitor.${mode}`)}</p>
-              <p className="mb-2 text-xs text-muted-foreground">
-                {t(`supervisor.monitor.${mode}Hint`, { name: row.displayName })}
-              </p>
-              <p className="mb-3 text-xs text-muted-foreground">
-                {t('supervisor.monitor.yourPhoneHint')}
-              </p>
-              {monitor.isError && (
-                <p className="mb-3 text-xs" style={{ color: 'var(--state-breach)' }}>
-                  {describeError(monitor.error, t)}
-                </p>
-              )}
-              <div className="flex justify-end gap-2">
-                <Popover.Close asChild>
-                  <Button size="sm" variant="ghost">
-                    {t('common.cancel')}
-                  </Button>
-                </Popover.Close>
-                <Button size="sm" disabled={monitor.isPending} onClick={start}>
-                  {t('supervisor.monitor.start')}
-                </Button>
-              </div>
-            </>
-          )}
+          {describeError(monitor.error, t)}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
