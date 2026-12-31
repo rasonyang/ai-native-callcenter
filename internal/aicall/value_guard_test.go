@@ -292,6 +292,16 @@ func TestTheReplyToAReadBack(t *testing.T) {
 		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"嗯", "不对。"}},
 		{"zh", zhAsk, "四千", "AGREED", []string{"嗯", "不对。", "四千。"}},
 		{"zh", zhAsk, "五千", "AGREED", []string{"嗯", "对。"}},
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"啊？", "不对。"}},
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"哎呀，不对。"}},
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"不不不。"}},
+		{"en", enAsk, "5000", "ASKED_AGAIN", []string{"No no, that's wrong."}},
+		// Last words that are missing or garbled may be a correction the model
+		// heard: the yes before them settles nothing.
+		{"zh", zhAsk, "四千", "UNVERIFIED", []string{"嗯", "按摩。"}},
+		{"zh", zhAsk, "四千", "UNVERIFIED", []string{"对。", "  "}},
+		{"zh", zhAsk, "五千", "UNVERIFIED", []string{"嗯", "按摩。"}},
+		{"zh", zhAsk, "五千", "AGREED", []string{"对。", "下个月买。"}},
 		// "no" answers the question the bot ended on, and that is not the value.
 		{"en", "5000, got it. Anything else?", "5000", "UNVERIFIED", []string{"No."}},
 		{"en", "5000, anything else?", "5000", "UNVERIFIED", []string{"No."}},
@@ -302,6 +312,7 @@ func TestTheReplyToAReadBack(t *testing.T) {
 		{"zh", zhAsk, "五千", "UNVERIFIED", []string{"对。", "买iPhone 15。"}},
 		// A lead-in word alone is no yes over another value.
 		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"嗯，六千。"}},
+		{"en", enAsk, "5000", "ASKED_AGAIN", []string{"Hmm, 6000."}},
 		{"zh", zhAsk, "四千", "ASKED_AGAIN", []string{"对，买iPhone 15。"}},
 	} {
 		t.Run(tc.asked+strings.Join(tc.replies, "|")+tc.value, func(t *testing.T) {
@@ -408,6 +419,14 @@ func TestARefusedValueIsKeptWhenTheCallMovesOn(t *testing.T) {
 		assertRecorded(t, r.records(t, "record_interest", "high"))
 		r.assertVerdicts(t, "ASKED_AGAIN", "AGREED")
 		r.assertSlot(t, "budget", "五千")
+	})
+	t.Run("not over a newer value with nothing to compare", func(t *testing.T) {
+		r := newValueRig(t, leadRigOptions{flow: submits})
+		r.says("u1", "五千。")
+		assertAsked(t, r.records(t, "record_budget", "四千"))
+		assertRecorded(t, r.records(t, "record_budget", "几千"))
+		assertRecorded(t, r.records(t, "record_interest", "high"))
+		r.assertSlot(t, "budget", "几千")
 	})
 	t.Run("not once the caller was asked", func(t *testing.T) {
 		r := newValueRig(t, leadRigOptions{flow: submits})

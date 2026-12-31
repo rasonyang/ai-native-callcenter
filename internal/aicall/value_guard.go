@@ -216,7 +216,7 @@ func (o *Orchestrator) judgeSlotValue(event Event, g *valueGuard, session *Sessi
 func (o *Orchestrator) keepRefused(event Event, g *valueGuard, runtime *flow.Runtime,
 	recorder *callRecorder, log *slog.Logger) {
 
-	slot, _, _ := runtime.SpokenSlotValue(event.ToolName, event.ToolArgs)
+	slot := runtime.Engine().Spec().Tools[event.ToolName].Slot
 	g.refused = slices.DeleteFunc(g.refused, func(v refusedValue) bool {
 		return v.slot == slot || v.event.answered != event.answered
 	})
@@ -244,7 +244,9 @@ func (g *valueGuard) judgeValue(language, value string, lines []callerLine) flow
 			if t, _ := g.answered(before.afterTurn); t != turn {
 				break
 			}
-			reply = before.text + "。" + reply
+			if !isQuestion(before.text) {
+				reply = before.text + "。" + reply
+			}
 		}
 		answer, own := readAnswer(language, reply), readAnswer(language, line.text)
 
@@ -254,7 +256,10 @@ func (g *valueGuard) judgeValue(language, value string, lines []callerLine) flow
 			}
 			return verdict
 		}
-		isYes := answer == answerYes || answer == answerPlainYes
+		// The reply is a yes only when its last words are one: words that are
+		// missing or garbled may take back the yes before them.
+		isOwnYes := own == answerYes || own == answerPlainYes
+		isYes := isOwnYes && (answer == answerYes || answer == answerPlainYes)
 		switch {
 		case readBack == flow.SpokenAgrees && (answer == answerDenial || answer == answerNo && asksAbout(value, asked)):
 			return flow.SpokenContradicts
@@ -267,7 +272,7 @@ func (g *valueGuard) judgeValue(language, value string, lines []callerLine) flow
 				return flow.SpokenAgrees
 			}
 			return flow.SpokenContradicts
-		case (own == answerYes || own == answerPlainYes) && (readBack == flow.SpokenNothing || !isYes),
+		case isOwnYes && (readBack == flow.SpokenNothing || !isYes),
 			flow.HasSpokenValue(line.text):
 			continue
 		}
@@ -305,7 +310,8 @@ const (
 
 // The words of the answers, per language and in compact form (compactAck);
 // confirmations are beside the acknowledgements. A denial begins with one of
-// denials; leadIns come before any answer and decide none.
+// denials; leadIns come before any answer and decide none, a longer one ahead of
+// one it begins with.
 var (
 	confirmations = map[string][]string{
 		"zh": append([]string{"对的", "对啊", "是啊", "没错", "没问题", "确认", "正确", "就是", "就这样"},
@@ -322,8 +328,8 @@ var (
 		"en": {"no", "nope", "nah"},
 	}
 	leadIns = map[string][]string{
-		"zh": {"嗯", "哦", "噢", "啊", "呃", "额", "诶", "哎"},
-		"en": {"uh", "oh", "um", "er", "mm", "hm", "hmm", "well"},
+		"zh": {"嗯", "哦", "噢", "啊", "呃", "额", "诶", "哎呀", "哎"},
+		"en": {"uh", "oh", "um", "er", "mmm", "mm", "hmm", "hm", "well"},
 	}
 )
 
@@ -331,7 +337,7 @@ var (
 // answer. A denial among them decides, then a no, then a yes; a reply that asks
 // something answers nothing.
 func readAnswer(language, text string) callerAnswer {
-	if strings.ContainsAny(text, "?？") {
+	if isQuestion(text) {
 		return answerNone
 	}
 	lang := flow.Lang(language)
@@ -341,7 +347,7 @@ func readAnswer(language, text string) callerAnswer {
 		switch {
 		case hasAnyPrefix(denials[lang], words), hasAnyPrefix(denials[lang], trimWords(noes[lang], words)):
 			return answerDenial
-		case slices.Contains(noes[lang], words):
+		case slices.Contains(noes[lang], words), words != "" && trimWords(noes[lang], words) == "":
 			answer = answerNo
 		case words == "":
 			if isPhraseRun(confirmations[lang], segment, ackRunMaxPhrases) {
@@ -356,6 +362,8 @@ func readAnswer(language, text string) callerAnswer {
 	}
 	return answer
 }
+
+func isQuestion(text string) bool { return strings.ContainsAny(text, "?？") }
 
 // trimWords takes the words of a list off the front of a segment.
 func trimWords(list []string, segment string) string {
