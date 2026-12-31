@@ -258,6 +258,54 @@ func TestTheLedgerCountsAResumedWaitFromTheResume(t *testing.T) {
 	}
 }
 
+// The switch gives the leaving time in whole seconds, so an end in the second of
+// the resume has one before the resume. The wait is then 0, not negative, and the
+// call is a short abandon.
+func TestAResumedCallerWhoLeavesInTheSameSecondHasNoNegativeWait(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		left   time.Time
+		waitMs int
+		reason string
+	}{
+		"same second": {msAt(108, 990), 0, MissedShortAbandoned},
+		"next second": {msAt(109, 10), 100, MissedShortAbandoned},
+		"a long wait": {msAt(138, 10), 29100, MissedAbandonedWaiting},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				c, _ := waitingFixture(t)
+				ledger := &queueLedger{}
+				c.AttachCDR(NewCDRAssembler(ledger, nil, nil, quietLog()))
+				onACall(t, c, "caller-1")
+				s := resumableStay("caller-1")
+				back := msAt(108, 900)
+				c.Handle(t.Context(), s.start())
+				c.Handle(t.Context(), s.canceled(firstJoin, timedOut, "TIMEOUT"))
+				resume(t, c, s, back)
+				c.Handle(t.Context(), s.canceled(back, tc.left, "BREAK_OUT"))
+				c.Handle(t.Context(), raw("CHANNEL_HANGUP_COMPLETE", "caller-1", "inbound", map[string]string{
+					"Event-Date-Timestamp": strconv.FormatInt(tc.left.UnixMicro(), 10)}))
+
+				// The rows are written in the background, in no order.
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				slices.Sort(ledger.rows)
+				want := []string{"support-zh ABANDONED 30000", "support-zh ABANDONED " + strconv.Itoa(tc.waitMs),
+					"support-zh JOINED 0", "support-zh JOINED 0"}
+				slices.Sort(want)
+				if !slices.Equal(ledger.rows, want) {
+					t.Errorf("queue_events = %q, want %q", ledger.rows, want)
+				}
+				if len(ledger.cdrs) != 1 || ledger.cdrs[0].MissedReason != tc.reason {
+					t.Errorf("cdrs = %+v, want one with missedReason %s", ledger.cdrs, tc.reason)
+				}
+			})
+		})
+	}
+}
+
 // resumedRow is the switch's row of a resumed member: joined_epoch is the first
 // join and rejoined_epoch the resume.
 func resumedRow(state string) string {

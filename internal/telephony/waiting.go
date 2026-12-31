@@ -89,8 +89,9 @@ func NewWaitingLine() *WaitingLine {
 // placeResumed gives an event of a resumed passage the time of the resume. The
 // switch does not: a bridge, and the end after it, carry the time of the first
 // join. One resume read twice, off the event's clock and in the whole seconds of
-// the member listing, keeps the first reading (sameJoin). Any other event is
-// returned as it is.
+// the member listing, keeps the first reading (sameJoin). The leaving time is in
+// whole seconds too, so one in the second of the resume is moved up to it: nobody
+// leaves before they are back. Any other event is returned as it is.
 func (w *WaitingLine) placeResumed(ev SwitchEvent) SwitchEvent {
 	if ev.QueueStayID == "" {
 		return ev
@@ -110,6 +111,9 @@ func (w *WaitingLine) placeResumed(ev SwitchEvent) SwitchEvent {
 		delete(w.resumed, key)
 	}
 	ev.JoinedAt, ev.IsResumed = at, true
+	if !ev.LeftAt.IsZero() && ev.LeftAt.Before(at) {
+		ev.LeftAt = at
+	}
 	return ev
 }
 
