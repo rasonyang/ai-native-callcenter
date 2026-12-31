@@ -111,7 +111,7 @@ export function usePhoneChip(presence: Presence | null | undefined) {
  * It is not a duplicate of the presence pill beside it. Presence is what the
  * agent chose; this is whether the choice can be honoured.
  */
-export function PhoneChip({
+function PhoneChip({
   chip,
   extensionNumber,
 }: {

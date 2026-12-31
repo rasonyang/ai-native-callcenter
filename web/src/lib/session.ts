@@ -77,6 +77,20 @@ export function useSession({
 }
 
 /**
+ * The queues the signed-in account's agent staffs, for a page that has to tell
+ * a queue with nobody else in it from no queue at all. Read again at the pace
+ * of the session itself: no event tells of an assignment.
+ */
+export function useStaffedQueueIds(isEnabled: boolean) {
+  return useQuery({
+    queryKey: ['staffed-queue-ids'],
+    queryFn: async ({ signal }) => (await api.me(signal)).queueIds,
+    enabled: isEnabled,
+    refetchInterval: SESSION_POLL_MS,
+  })
+}
+
+/**
  * How long the route's session check waits for `/me`. Without a bound a server
  * that accepts the connection and never answers leaves the navigation pending
  * for good, with neither a page nor an error; the abort ends it as a failure
