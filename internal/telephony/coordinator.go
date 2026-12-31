@@ -2224,6 +2224,9 @@ func legNumber(ev SwitchEvent) string {
 		if destination := ev.Raw.Variable("aicc_destination"); destination != "" {
 			return destination
 		}
+		if to := ev.Raw.Variable(VarPlacedTo); to != "" {
+			return to
+		}
 		return ev.ANI
 	}
 	if dialed := ev.Raw.Variable("dialed_user"); dialed != "" {

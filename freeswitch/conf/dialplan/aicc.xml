@@ -124,20 +124,24 @@
       has to be here because the leg this decorates is raised *towards* that
       agent: a directory entry's variables reach the channels a user raises,
       never the ones raised at them (measured). The caller's own leg is covered
-      by their directory entry for the same reason, from the other side.
+      by their directory entry for the same reason, from the other side. It
+      also preserves the call's type in aicc_call_type_before before this rule
+      exports INTERNAL, because a leg raised towards a phone carries no
+      aicc_extension and a later transfer would otherwise lose the type the
+      call had (#1217).
 
       aicc_bleg_vars is the {…} prefix it builds, empty for an extension no
       agent works at — which leaves the bridge string exactly as it was.
     -->
     <extension name="aicc_internal">
       <condition field="destination_number" expression="^(10[0-9][0-9])$">
+        <action application="lua" data="aicc_track.lua $1"/>
         <action application="export" data="aicc_parent_channel=${uuid}"/>
         <action application="export" data="aicc_call_type=INTERNAL"/>
         <action application="set" data="hangup_after_bridge=true"/>
         <action application="set" data="continue_on_fail=false"/>
         <action application="set" data="call_timeout=30"/>
         <action application="set" data="ringback=${us-ring}"/>
-        <action application="lua" data="aicc_track.lua $1"/>
         <action application="bridge" data="${aicc_bleg_vars}user/$1@${domain_name}"/>
       </condition>
     </extension>

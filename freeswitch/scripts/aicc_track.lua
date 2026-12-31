@@ -33,6 +33,36 @@ end
 
 session:setVariable("aicc_bleg_vars", "")
 
+-- Keep the type the call had before aicc_internal exports INTERNAL on this
+-- channel and on the leg raised towards the extension. A leg raised at a
+-- phone carries no aicc_extension, so when it is transferred on to another
+-- extension this is the only witness that its call was INTERNAL, came in, or
+-- went out (#1217). Once set it rides the call's later legs unchanged.
+local preserved = session:getVariable("aicc_call_type_before")
+if preserved == nil or preserved == "" then
+  local call_type = session:getVariable("aicc_call_type")
+  if call_type ~= nil and call_type ~= "" then
+    preserved = call_type
+  else
+    local direction = session:getVariable("direction")
+    if direction == nil or direction == "" then
+      direction = session:getVariable("Call-Direction")
+    end
+    direction = string.lower(direction or "")
+    if direction == "inbound" then
+      local extension = session:getVariable("aicc_extension")
+      if extension ~= nil and extension ~= "" then
+        preserved = "INTERNAL"
+      else
+        preserved = "INBOUND"
+      end
+    else
+      preserved = "OUTBOUND"
+    end
+  end
+end
+session:execute("export", "aicc_call_type_before=" .. preserved)
+
 local dsn = freeswitch.getGlobalVariable("aicc_lua_dsn")
 local dbh = dsn and dsn ~= "" and freeswitch.Dbh(dsn) or nil
 if dbh == nil or not dbh:connected() then

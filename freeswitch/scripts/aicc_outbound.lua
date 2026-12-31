@@ -93,17 +93,16 @@ else
   session:setVariable("export_vars", with_exported(session:getVariable("export_vars"), "aicc_did"))
 end
 
--- The number this call is for, kept on the leg and exported to the trunk leg.
--- After a transfer to an extension the switch writes the callee's number into
--- the destination and dialed_user, so a process that finds the call after a
--- restart would otherwise lose the number the customer was dialled at (#1217).
+-- The number this call is being dialled at, put on the trunk leg alone. After
+-- a transfer to an extension the switch writes the callee's number into the
+-- destination and dialed_user of the leg, so the trunk leg has to carry the
+-- number the customer was dialled at for a process that finds the call after
+-- a restart (#1217). nolocal leaves the placing leg's own aicc_destination
+-- stamp (click-to-dial's aicc_destination is what the call was for) untouched;
+-- the trunk leg gets this call's actual destination instead of an old stamp.
 local destination = session:getVariable("destination_number")
 if destination ~= nil and destination ~= "" then
-  local existing = session:getVariable("aicc_destination")
-  if existing == nil or existing == "" then
-    session:setVariable("aicc_destination", destination)
-  end
-  session:setVariable("export_vars", with_exported(session:getVariable("export_vars"), "aicc_destination"))
+  session:execute("export", "nolocal:aicc_destination=" .. destination)
 end
 
 -- A transfer into this path from a call already being recorded keeps that file

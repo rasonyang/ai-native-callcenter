@@ -58,6 +58,12 @@ const (
 	PlacedByDialAI = "DIAL_AI"
 	// PlacedByDial marks the agent leg of a click-to-dial.
 	PlacedByDial = "DIAL"
+
+	// VarCallTypeBefore keeps the type a call had before aicc_internal
+	// exports INTERNAL on the channel it routes. A leg raised towards a phone
+	// carries no aicc_extension, so a leg moved on to another extension has
+	// no other witness of its call's type (#1217).
+	VarCallTypeBefore = "aicc_call_type_before"
 )
 
 // LiveChannel is what the switch holds for one channel of ours, in domain
@@ -542,6 +548,10 @@ func adoptedCallType(d dumped) (events.CallType, bool) {
 // CHANNEL_CREATE before that stamp; here the leg's own managed-phone mark
 // (aicc_extension) and direction tell the internal call from the other two.
 func adoptedCallTypeOf(ev SwitchEvent) events.CallType {
+	switch events.CallType(ev.Raw.Variable(VarCallTypeBefore)) {
+	case events.CallTypeInbound, events.CallTypeOutbound, events.CallTypeInternal:
+		return events.CallType(ev.Raw.Variable(VarCallTypeBefore))
+	}
 	if events.CallType(ev.CallTypeHint) != events.CallTypeInternal {
 		return callTypeOf(ev)
 	}
