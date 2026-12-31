@@ -16,7 +16,7 @@ import (
 
 const (
 	callerSilentLog       = "hangup refused: the caller has not spoken or pressed a key"
-	callerSilentPassedLog = "this provider takes a refusal only with a turn"
+	callerSilentPassedLog = "its refusal needs a turn, letting it through"
 	declinedHangup        = `{"reason":"CALLER_DECLINED_MORE_HELP"}`
 )
 
@@ -285,5 +285,49 @@ func TestASilentCallersHangupOnAModelThatAlwaysTakesATurn(t *testing.T) {
 		r.bareHangup(declinedHangup)
 		r.awaitLog(t, callerSilentPassedLog)
 		waitFor(t, "the hangup to run", r.actions.isArmed)
+	})
+}
+
+// The refusal cannot go without a turn after another tool call of the response,
+// whose result asks for one, or once the response has ended. A goodbye's hangup
+// and a repeated one run there too, and the call ends.
+func TestASilentCallersHangupWhoseRefusalNeedsATurnRuns(t *testing.T) {
+	endsWithReason := func(t *testing.T, r *silentRig, refusals int, reason string) {
+		t.Helper()
+		r.awaitLog(t, callerSilentPassedLog)
+		waitFor(t, "the hangup to run", r.actions.isArmed)
+		r.lineTurnSays(guardClosingLines["en"])
+		cdr := r.awaitEnd(t)
+		if got := cdr.UserData["botReason"]; got != reason || r.node() != "farewell" || r.refusals() != refusals {
+			t.Errorf("botReason %v, node %q, %d refusals: want %s, farewell and %d", got, r.node(),
+				r.refusals(), reason, refusals)
+		}
+	}
+	note := [2]string{"note", `{"value":"nobody spoke"}`}
+
+	t.Run("goodbye after another tool", func(t *testing.T) {
+		r := newSilentRig(t, "en", true, quietConfig())
+		r.answered("Thank you, goodbye.", note, [2]string{flow.ToolHangup, goodbyeHangup})
+		endsWithReason(t, r, 0, "CALLER_GOODBYE")
+	})
+	t.Run("repeat after another tool", func(t *testing.T) {
+		r := newSilentRig(t, "en", true, quietConfig())
+		for n := 1; n <= 2; n++ {
+			r.started()
+			r.toolCall("fc_n", note[0], note[1])
+			r.toolCall("fc_h", flow.ToolHangup, declinedHangup)
+			r.ended()
+			if n == 1 {
+				r.awaitResults(t, 2)
+				r.assertGoesOn(t)
+			}
+		}
+		endsWithReason(t, r, 1, "CALLER_DECLINED_MORE_HELP")
+	})
+	t.Run("goodbye whose hangup is late", func(t *testing.T) {
+		r := newSilentRig(t, "en", true, quietConfig())
+		r.answered("Thank you, goodbye.")
+		r.toolCall("fc_h", flow.ToolHangup, goodbyeHangup)
+		endsWithReason(t, r, 0, "CALLER_GOODBYE")
 	})
 }

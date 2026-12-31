@@ -70,7 +70,7 @@ import (
 //   - When the response said goodbye, the refusal asks for no turn and the
 //     goodbye counts as one said without a hangup (farewell.go): the call ends
 //     on it, with no caller's reason recorded.
-//   - A model that cannot answer without a turn has both of these hangups run
+//   - Where the refusal cannot go without a turn, both of these hangups run
 //     instead (refusesCallerSilent).
 //
 // The first two points of the list below hold for this rule too, and so does
@@ -114,7 +114,7 @@ type answerGuard struct {
 	// isSilenceRefused says a caller's hangup reason has been refused on the
 	// silent call since the last NO_INPUT. The next one is refused without
 	// asking for a turn, so the dead-air watch runs and the silences are
-	// counted.
+	// counted, or runs where the refusal would need one.
 	isSilenceRefused bool
 	// wordless counts the hangups whose response had said nothing (#553,
 	// wordless_hangup.go). drive gives it the provider's name and the call's
@@ -281,19 +281,22 @@ func isGoodbye(text string) bool { return hasAnswerFarewell(text) && !endsInQues
 // because the caller did nothing the reason could name (#1186), whatever the
 // response said or called before it.
 //
-// On a model that cannot answer a tool call without a turn, two hangups run as
-// they did before the rule: one whose response has said goodbye, since the turn
-// the refusal asks for would reopen the call, and one that repeats a refused
-// hangup before the next NO_INPUT, since every refusal would bring the next.
+// The refusal cannot always go without a turn: the model may take a tool result
+// only with one, another tool call of the response may ask for one, or the
+// response may have ended before the call arrived. Two hangups run there as they
+// did before the rule: one whose response has said goodbye, since a turn would
+// reopen the call, and one that repeats a refused hangup before the next
+// NO_INPUT, since every refusal would bring the next.
 func (g *answerGuard) refusesCallerSilent(event Event, canAnswerQuietly bool, log *slog.Logger) guardRefusal {
 	reason := flow.ParseHangupReason(event.ToolArgs)
 	if !g.hasHeardSilence || g.hasCallerActed || !strings.HasPrefix(reason, "CALLER_") {
 		return refusalNone
 	}
-	if !canAnswerQuietly && (g.isSilenceRefused || isGoodbye(strings.TrimSpace(event.soFar.text))) {
-		log.Info("a hangup with a caller's reason on a silent call; this provider takes a refusal "+
-			"only with a turn, letting it through", "reason", reason, "turn", event.Turn,
-			"isRepeat", g.isSilenceRefused)
+	isTurnUnavoidable := !canAnswerQuietly || event.soFar.priorCalls > 0 || event.isLate
+	if isTurnUnavoidable && (g.isSilenceRefused || isGoodbye(strings.TrimSpace(event.soFar.text))) {
+		log.Info("a hangup with a caller's reason on a silent call; its refusal needs a turn, "+
+			"letting it through", "reason", reason, "turn", event.Turn, "isRepeat", g.isSilenceRefused,
+			"canAnswerQuietly", canAnswerQuietly, "priorCalls", event.soFar.priorCalls, "isLate", event.isLate)
 		return refusalNone
 	}
 	refusal := refusalCallerSilent
