@@ -179,7 +179,7 @@ The first pass runs inside the connect hook, a retry never does: the link delive
 
 **`odbc-dsn`** → `pgsql://` DSN so callcenter's runtime tables (`agents/tiers/members`) live in PG — **M0-verified on 1.11.1**, in a **dedicated `aicc_fs` database** (the module creates unqualified public-schema tables; a shared database would collide with our `agents`). Go never reads those tables: live state comes from events and `callcenter_config`.
 
-**Events consumed** (`CUSTOM callcenter::info` → normalized): `member-queue-start/-end` (+cause), `agent-offering`, `bridge-agent-start/-end/-fail`. These drive: wallboard waiting counts, `QUEUE_*` SSE, per-call queue timings in CDR, RONA. Reconcile: on every ESL connect, `callcenter_config queue list members` against the waiting line (`Coordinator.ReconcileWaiting`).
+**Events consumed** (`CUSTOM callcenter::info` → normalized): `member-queue-start/-resume/-end` (+cause; a resume is a join that keeps its member id and opens a stay of its own, #1198), `agent-offering`, `bridge-agent-start/-end/-fail`. These drive: wallboard waiting counts, `QUEUE_*` SSE, per-call queue timings in CDR, RONA. Reconcile: on every ESL connect, `callcenter_config queue list members` against the waiting line (`Coordinator.ReconcileWaiting`).
 
 **A shared call-centre database and the reset at module load.** A switch that loads mod_callcenter (its start, or `reload mod_callcenter`) sets every agent row of the database to `Waiting` and every tier to `Ready`, whichever switch the agent is talking on, so the next waiting caller could be offered to a talking agent (2026-12-23, #980). The module is not changed; each instance repairs the calls of its own switch:
 

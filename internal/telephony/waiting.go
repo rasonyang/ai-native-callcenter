@@ -55,6 +55,8 @@ type WaitingCall struct {
 	channelID string
 	// stayID is the passage this entry is about (SwitchEvent.QueueStayID).
 	stayID string
+	// isResumed is SwitchEvent.IsResumed.
+	isResumed bool
 }
 
 // WaitingLine is who is queued right now, per queue.
@@ -70,21 +72,56 @@ type WaitingCall struct {
 type WaitingLine struct {
 	mu      sync.Mutex
 	waiting map[string]WaitingCall
+	// resumed is when each resumed passage began (placeResumed). It outlives
+	// the entry above, and the call: the end of the passage comes last.
+	resumed map[passage]time.Time
 }
+
+// passage names a caller's passages through a queue that share the switch's id.
+// The channel keeps a call's passage apart from the one it resumed in another.
+type passage struct{ channelID, stayID string }
 
 // NewWaitingLine builds an empty waiting line.
 func NewWaitingLine() *WaitingLine {
-	return &WaitingLine{waiting: make(map[string]WaitingCall)}
+	return &WaitingLine{waiting: make(map[string]WaitingCall), resumed: make(map[passage]time.Time)}
+}
+
+// placeResumed gives an event of a resumed passage the time of the resume. The
+// switch does not: a bridge, and the end after it, carry the time of the first
+// join. One resume read twice, off the event's clock and in the whole seconds of
+// the member listing, keeps the first reading (sameJoin). Any other event is
+// returned as it is.
+func (w *WaitingLine) placeResumed(ev SwitchEvent) SwitchEvent {
+	if ev.QueueStayID == "" {
+		return ev
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	key := passage{ev.MemberChannelID, ev.QueueStayID}
+	at, known := w.resumed[key]
+	if ev.IsResumed && (!known || (ev.JoinedAt.After(at) && !sameJoin(ev.JoinedAt, at))) {
+		at, known = ev.JoinedAt, true
+		w.resumed[key] = at
+	}
+	if !known {
+		return ev
+	}
+	if ev.Kind == KindQueueMemberLeft {
+		delete(w.resumed, key)
+	}
+	ev.JoinedAt, ev.IsResumed = at, true
+	return ev
 }
 
 // join records a caller entering a queue, reporting false when that channel
 // is already recorded as waiting there in the same stay — a re-announced member
 // is not a second caller. A new stay replaces an earlier one's entry, whose
-// bridge was missed.
+// bridge was missed; so does a resume, which has the earlier one's id.
 func (w *WaitingLine) join(call WaitingCall) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if existing, ok := w.waiting[call.channelID]; ok && existing.QueueID == call.QueueID && existing.stayID == call.stayID {
+	if existing, ok := w.waiting[call.channelID]; ok && existing.QueueID == call.QueueID && existing.stayID == call.stayID &&
+		(!call.isResumed || existing.JoinedAt.Equal(call.JoinedAt)) {
 		return false
 	}
 	w.waiting[call.channelID] = call
@@ -106,7 +143,8 @@ func (w *WaitingLine) leave(channelID, stayID string) (WaitingCall, bool) {
 }
 
 // InQueues lists the callers waiting in any of the given queues, longest wait
-// first — which is the order the queue will serve them in.
+// first — which is the order the queue will serve them in, but for a resumed
+// caller: their wait counts from the resume, their place from the first join.
 func (w *WaitingLine) InQueues(queueIDs []uuid.UUID) []WaitingCall {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -266,6 +304,7 @@ func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue
 		JoinedAt:         ev.JoinedAt,
 		channelID:        ev.MemberChannelID,
 		stayID:           ev.QueueStayID,
+		isResumed:        ev.IsResumed,
 	}
 	if call.JoinedAt.IsZero() {
 		call.JoinedAt = ev.OccurredAt
@@ -355,6 +394,16 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 			if c.InstanceID != "" && member.InstanceID != c.InstanceID {
 				continue
 			}
+			joined := c.waiting.placeResumed(SwitchEvent{
+				Kind:            KindQueueMemberJoined,
+				Queue:           member.Queue,
+				MemberChannelID: member.ChannelID,
+				QueueStayID:     member.QueueStayID,
+				IsResumed:       member.IsResumed,
+				ANI:             member.Number,
+				JoinedAt:        member.JoinedAt,
+				OccurredAt:      time.Now().UTC(),
+			})
 			if !member.IsWaiting() {
 				continue
 			}
@@ -363,15 +412,7 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 			// identity rather than only the number the switch reports.
 			c.adoptQueuedCaller(ctx, member)
 			before := len(c.waiting.All())
-			c.queueJoined(ctx, SwitchEvent{
-				Kind:            KindQueueMemberJoined,
-				Queue:           member.Queue,
-				MemberChannelID: member.ChannelID,
-				QueueStayID:     member.QueueStayID,
-				ANI:             member.Number,
-				JoinedAt:        member.JoinedAt,
-				OccurredAt:      time.Now().UTC(),
-			})
+			c.queueJoined(ctx, joined)
 			if len(c.waiting.All()) > before {
 				restored++
 			}

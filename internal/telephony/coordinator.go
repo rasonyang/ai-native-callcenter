@@ -328,6 +328,7 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		}
 		return
 	}
+	ev = c.waiting.placeResumed(ev)
 	// The queue announces a bridge just before the switch makes it, and one that
 	// was found by a reading carries the bridge's own time (replayBridge). A stay
 	// bridged at or after the announcement has had it.
