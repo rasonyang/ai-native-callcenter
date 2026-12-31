@@ -957,6 +957,175 @@ func TestARetryTheSwitchRefusesIsTold(t *testing.T) {
 	m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER", "FAILED WHISPER NOT_SENT")
 }
 
+// A leg that is given up before its originate has reported is ended whenever it
+// comes up, and by whichever way it is noticed. How it was given up is one half
+// of the cases, how it is noticed the other.
+func TestALegGivenUpBeforeItsResultIsEndedWhenItComesUp(t *testing.T) {
+	// endNew ends the waits begun since there were n, and none that those begin.
+	endNew := func(m *monitorRig, n int) {
+		began := m.pending[n:]
+		m.pending = m.pending[:n:n]
+		for _, f := range began {
+			f()
+		}
+	}
+	reconnect := func(m *monitorRig) {
+		n := len(m.pending)
+		if _, err := m.c.AdoptLiveChannels(m.t.Context()); err != nil {
+			m.t.Fatal(err)
+		}
+		endNew(m, n)
+	}
+	givenUp := map[string]func(m *monitorRig){
+		"left":       func(m *monitorRig) { m.leave() },
+		"signed out": func(m *monitorRig) { m.c.EndMonitoring(m.t.Context(), "1099") },
+		"missed by a read": func(m *monitorRig) {
+			m.c.checkMonitoring(m.t.Context(), m.supervisorID)
+			endNew(m, 0)
+			m.wantShown("FAILED BARGE " + VanishedCause)
+		},
+		"missed by a reconnect": func(m *monitorRig) {
+			reconnect(m)
+			m.wantShown("NONE")
+		},
+	}
+	noticed := map[string]func(m *monitorRig){
+		"the late result": func(m *monitorRig) { m.answer("+OK\n"); m.endPauses() },
+		"a reconnect":     reconnect,
+		"the next look":   func(m *monitorRig) { endNew(m, 0) },
+		"the last look": func(m *monitorRig) {
+			held := m.cmd.replyFor
+			m.switchHolds()
+			for range releasedLegLooks - 1 {
+				endNew(m, 0)
+			}
+			m.cmd.replyFor = held
+			m.endPauses()
+		},
+	}
+	for how, giveUp := range givenUp {
+		for by, notice := range noticed {
+			t.Run(how+", "+by, func(t *testing.T) {
+				m := newListedRig(t)
+				m.monitor("BARGE")
+				leg := m.leg()
+				m.switchHolds() // the channel is not made yet
+				giveUp(m)
+				m.switchHolds(observerDump(m, leg, nil))
+				mark, told := len(m.cmd.sent), m.told()
+				notice(m)
+				m.wantKilled(mark, leg)
+				m.wantTold(told...)
+			})
+		}
+	}
+}
+
+// Once the originate has reported there is nothing to look for.
+func TestALegGivenUpIsLookedForOnlyUntilItsResult(t *testing.T) {
+	looks := func(m *monitorRig) int {
+		mark := len(m.cmd.sent)
+		m.endPauses()
+		return m.count(mark, "uuid_exists ")
+	}
+	t.Run("no result", func(t *testing.T) {
+		m := newListedRig(t)
+		m.monitor("BARGE")
+		m.switchHolds()
+		m.leave()
+		if n := looks(m); n != releasedLegLooks {
+			t.Errorf("looked %d times, want %d", n, releasedLegLooks)
+		}
+	})
+	t.Run("a result after the leave", func(t *testing.T) {
+		m := newListedRig(t)
+		m.monitor("BARGE")
+		m.switchHolds()
+		m.leave()
+		m.answer("-ERR NO_ANSWER\n")
+		if n := looks(m); n != 0 {
+			t.Errorf("looked %d times", n)
+		}
+	})
+	t.Run("busy, then left during the pause", func(t *testing.T) {
+		m := newListedRig(t)
+		m.up("LISTEN")
+		m.monitor("WHISPER")
+		m.answer("-ERR USER_BUSY\n")
+		m.switchHolds()
+		m.leave()
+		if n := looks(m); n != 0 {
+			t.Errorf("looked %d times", n)
+		}
+	})
+}
+
+// The switch said that there is no channel, and before that was acted on the
+// phone answered.
+func TestALookThatIsOvertakenByTheResultTakesNothingDown(t *testing.T) {
+	for name, look := range map[string]func(m *monitorRig){
+		"a read": func(m *monitorRig) { m.c.checkMonitoring(m.t.Context(), m.supervisorID) },
+		"a reconnect": func(m *monitorRig) {
+			if _, err := m.c.AdoptLiveChannels(m.t.Context()); err != nil {
+				m.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newListedRig(t)
+			m.monitor("BARGE")
+			m.switchHolds()
+			look(m)
+			m.during("uuid_exists", func() { m.answer("+OK\n") })
+			m.endPauses()
+			m.wantTold("CONNECTING BARGE", "UP BARGE")
+		})
+	}
+	t.Run("a reconnect, by another request", func(t *testing.T) {
+		m := newListedRig(t)
+		m.up("LISTEN")
+		m.switchHolds()
+		if _, err := m.c.AdoptLiveChannels(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		m.monitor("BARGE")
+		m.endPauses()
+		m.answer("+OK\n")
+		leg, mark := m.leg(), len(m.cmd.sent)
+		m.leave()
+		m.wantKilled(mark, leg)
+		m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING BARGE", "UP BARGE", "NONE")
+	})
+	t.Run("a read, by a failure", func(t *testing.T) {
+		m := newListedRig(t)
+		m.monitor("BARGE")
+		m.switchHolds()
+		m.c.checkMonitoring(t.Context(), m.supervisorID)
+		m.answer("-ERR NO_ANSWER\n")
+		m.endPauses()
+		m.wantTold("CONNECTING BARGE", "FAILED BARGE NO_ANSWER")
+	})
+	t.Run("a read, by the hangup", func(t *testing.T) {
+		m := newListedRig(t)
+		leg := m.up("BARGE")
+		m.switchHolds()
+		m.c.checkMonitoring(t.Context(), m.supervisorID)
+		m.legHangsUp(leg, "NORMAL_CLEARING")
+		m.endPauses()
+		m.wantTold("CONNECTING BARGE", "UP BARGE", "INTERRUPTED BARGE NORMAL_CLEARING")
+	})
+	t.Run("a read of what was not confirmed", func(t *testing.T) {
+		m := newListedRig(t)
+		m.cmd.err = esl.ErrTimeout
+		_ = m.c.Monitor(t.Context(), m.callID, m.agentID, m.supervisorID, "1099", "BARGE")
+		m.cmd.err = nil
+		m.switchHolds()
+		m.c.checkMonitoring(t.Context(), m.supervisorID)
+		m.endPauses()
+		m.wantTold("CONNECTING BARGE", "FAILED BARGE NOT_SENT")
+	})
+}
+
 // A process that has just started finds the leg on the switch: it is shown, as
 // what it is and since when it is, and can be left. Its own ending is told, and
 // a leg still ringing is settled by its job.

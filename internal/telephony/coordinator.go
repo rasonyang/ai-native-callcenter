@@ -1941,7 +1941,7 @@ func (c *Coordinator) Monitor(ctx context.Context, callID, agentID, supervisorID
 // refuses or does not confirm is logged by EndLeg. The state goes with the leg.
 func (c *Coordinator) EndMonitoring(ctx context.Context, extension string) {
 	c.observerMu.Lock()
-	legID, _ := c.releaseObserver(extension)
+	legID, _ := c.releaseObserver(ctx, extension)
 	for _, o := range c.monitoring {
 		if o.extension == extension {
 			c.dropMonitoring(ctx, o)

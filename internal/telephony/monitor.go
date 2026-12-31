@@ -47,6 +47,11 @@ const (
 // not confirm. A word of our own: no hangup said it.
 const causeNotSent = "NOT_SENT"
 
+// releasedLegLooks is how often a leg given up before its originate had
+// reported is looked for, lateHangupWait apart: for longer than the originate
+// asks the phone.
+const releasedLegLooks = 10
+
 // Monitoring is one supervisor's monitoring of one agent's call, as the API
 // and the event stream show it (the contract's Monitoring).
 type Monitoring struct {
@@ -170,7 +175,7 @@ func (c *Coordinator) beginMonitoring(ctx context.Context, o *observerOriginate)
 
 	ended = map[string]string{}
 	take := func(extension string) {
-		legID, isPending := c.releaseObserver(extension)
+		legID, isPending := c.releaseObserver(ctx, extension)
 		if legID != "" {
 			ended[legID] = extension
 		}
@@ -231,7 +236,7 @@ func (c *Coordinator) LeaveMonitoring(ctx context.Context, supervisorID uuid.UUI
 			return err
 		}
 		if c.observers[o.extension] == o.legID {
-			c.releaseObserver(o.extension)
+			c.releaseObserver(ctx, o.extension)
 		}
 	}
 	if o.state != MonitoringStateFailed {
@@ -240,24 +245,45 @@ func (c *Coordinator) LeaveMonitoring(ctx context.Context, supervisorID uuid.UUI
 	return nil
 }
 
-// releaseObserver forgets the leg at a phone that is being ended. One whose
-// originate has not reported, or was not confirmed, is remembered: the kill can
-// reach the switch before the originate has made the channel, and the leg would
-// come up after it (HandleJob ends it then). It counts as hung up from here on,
-// for a reconcile that read it before. The caller holds observerMu.
-func (c *Coordinator) releaseObserver(extension string) (legID string, isPending bool) {
+// releaseObserver forgets the leg at a phone that is being ended, or given up.
+// One whose originate has not reported, or was not confirmed, is remembered
+// until it has: the originate may not have made the channel yet, and the leg
+// would come up with nobody shown it. HandleJob ends it then, a reconcile that
+// finds it, or endReleased when the result is lost. It counts as hung up from
+// here on, for a reconcile that read it before. The caller holds observerMu.
+func (c *Coordinator) releaseObserver(ctx context.Context, extension string) (legID string, isPending bool) {
 	legID = c.observers[extension]
 	delete(c.observers, extension)
-	_, isPending = c.monitorJobs[extension]
+	job, isPending := c.monitorJobs[extension]
 	delete(c.monitorJobs, extension)
 	if legID == "" {
 		return legID, isPending
 	}
 	c.talking.hangup(legID)
-	if o := c.monitoringOfLeg(legID); isPending || o != nil && o.cause == causeNotSent {
+	if o := c.monitoringOfLeg(legID); isPending && !job.isPausing || o != nil && o.cause == causeNotSent {
 		c.releasedLegs[legID] = extension
+		c.endReleased(ctx, legID, releasedLegLooks)
 	}
 	return legID, isPending
+}
+
+// endReleased looks for a released leg while its originate has not reported,
+// and ends it when it is there.
+func (c *Coordinator) endReleased(ctx context.Context, legID string, looks int) {
+	c.afterFunc(lateHangupWait, func() {
+		c.observerMu.Lock()
+		extension, isOpen := c.releasedLegs[legID]
+		c.observerMu.Unlock()
+		if !isOpen {
+			return
+		}
+		if isUp, err := c.adapter.ChannelExists(legID); err == nil && isUp {
+			c.endObserverLeg(ctx, extension, legID)
+		}
+		if looks > 1 {
+			c.endReleased(ctx, legID, looks-1)
+		}
+	})
 }
 
 // dropMonitoringOf ends the states of everybody monitoring a leg that has
@@ -338,14 +364,14 @@ func (c *Coordinator) checkMonitoring(ctx context.Context, supervisorID uuid.UUI
 		c.observerMu.Unlock()
 		return
 	}
-	legID, isUp := o.legID, o.state == MonitoringStateUp
+	legID, state := o.legID, o.state
 	c.observerMu.Unlock()
 	isGone := func() bool {
 		isUp, err := c.adapter.ChannelExists(legID)
 		return err == nil && !isUp
 	}
 	if !isGone() {
-		if !isUp {
+		if state != MonitoringStateUp {
 			c.checkAnswered(ctx, o, legID)
 		}
 		return
@@ -357,17 +383,15 @@ func (c *Coordinator) checkMonitoring(ctx context.Context, supervisorID uuid.UUI
 		}
 		c.observerMu.Lock()
 		defer c.observerMu.Unlock()
-		isHeld := c.observers[o.extension] == legID
-		if c.monitoring[supervisorID] != o || o.legID != legID || o.isPausing || o.state == MonitoringStateFailed ||
-			o.state == MonitoringStateUp && !isHeld {
-			return
+		if c.monitoring[supervisorID] != o || o.legID != legID || o.isPausing || o.state != state ||
+			state == MonitoringStateFailed || state == MonitoringStateUp && c.observers[o.extension] != legID {
+			return // it has changed since, or its ending is being told
 		}
 		cause := o.endedCause
 		if cause == "" {
 			cause = VanishedCause
 		}
-		c.releaseObserver(o.extension)
-		delete(c.releasedLegs, legID)
+		c.releaseObserver(ctx, o.extension)
 		o.isInterrupted = o.state == MonitoringStateUp
 		c.enterMonitoring(ctx, o, MonitoringStateFailed, cause)
 	})
@@ -414,6 +438,10 @@ func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
 
 	c.observerMu.Lock()
 	defer c.observerMu.Unlock()
+	if _, isReleased := c.releasedLegs[o.legID]; isReleased {
+		c.afterFunc(0, func() { c.endObserverLeg(ctx, o.extension, o.legID) })
+		return
+	}
 	if c.talking.hasHungUp(o.legID) {
 		return // it ended after it was read
 	}
@@ -429,11 +457,11 @@ func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
 		return
 	}
 	isAgentThere := false
-	_ = c.registry.Do(callID, func(call *Call) {
+	err := c.registry.Do(callID, func(call *Call) {
 		p := call.PartyByChannel(o.targetChannelID)
 		isAgentThere = p != nil && p.IsActive()
 	})
-	if !isAgentThere {
+	if err != nil || !isAgentThere {
 		return
 	}
 	slog.InfoContext(ctx, "taking up a supervisor's monitoring leg", "callId", callID, "agentId", agentID,
@@ -454,7 +482,7 @@ func (c *Coordinator) closeVanishedObservers(ctx context.Context, listed map[str
 	c.observerMu.Lock()
 	defer c.observerMu.Unlock()
 	for _, o := range c.monitoring {
-		legID := o.legID
+		legID, state := o.legID, o.state
 		if legID == "" || o.state == MonitoringStateFailed || listed[legID] || !o.sentAt.Before(snapshotStart) {
 			continue
 		}
@@ -465,11 +493,11 @@ func (c *Coordinator) closeVanishedObservers(ctx context.Context, listed map[str
 			}
 			c.observerMu.Lock()
 			defer c.observerMu.Unlock()
-			if o.legID != legID || o.isPausing || o.state == MonitoringStateFailed {
+			if o.legID != legID || o.isPausing || o.state != state {
 				return
 			}
 			if c.observers[o.extension] == legID {
-				delete(c.observers, o.extension)
+				c.releaseObserver(ctx, o.extension)
 			}
 			c.dropMonitoring(ctx, o)
 		})
