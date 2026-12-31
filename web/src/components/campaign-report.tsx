@@ -318,7 +318,7 @@ function OpeningsTable({ report }: { report: Report }) {
 function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
     // Narrower cell padding than a listing's: the days have eleven number columns.
-    <section className="[&_td]:px-2 [&_th]:px-2">
+    <section className="[&_td]:px-1 [&_th]:px-1 xl:[&_td]:px-2 xl:[&_th]:px-2">
       <h2 className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</h2>
       {children}
       {note && <p className="mt-2 text-xs text-muted-foreground">{note}</p>}
