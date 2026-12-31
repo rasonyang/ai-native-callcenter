@@ -353,6 +353,7 @@ func TestTheValueGuardCountsAndLogsNoWords(t *testing.T) {
 	setTurnReaders.Do(func() {
 		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(turnReader)))
 	})
+	before := slotValueCounts(t)
 	r := newValueRig(t, leadRigOptions{profileName: "value-guard-test"})
 	r.says("u1", "大概七千三。")
 	r.records(t, "record_budget", "8642")
@@ -361,6 +362,24 @@ func TestTheValueGuardCountsAndLogsNoWords(t *testing.T) {
 	r.says("u2", "按摩。")
 	r.records(t, "record_timeline", "下周")
 
+	counts := slotValueCounts(t)
+	for _, verdict := range []string{"ASKED_AGAIN", "FLAGGED", "AGREED", "UNVERIFIED"} {
+		key := verdict + "/value-guard-test"
+		if got := counts[key] - before[key]; got != 1 {
+			t.Errorf("%s rose by %d, want 1 (%v, before %v)", verdict, got, counts, before)
+		}
+	}
+	for _, secret := range []string{"8642", "7300", "七千三", "按摩", "下周"} {
+		if strings.Contains(r.logs.String(), secret) {
+			t.Errorf("the log holds %q", secret)
+		}
+	}
+}
+
+// slotValueCounts reads the counter by "verdict/provider". It runs up over the
+// whole process, so a test compares two readings.
+func slotValueCounts(t *testing.T) map[string]int64 {
+	t.Helper()
 	counts := map[string]int64{}
 	var rm metricdata.ResourceMetrics
 	if err := turnReader.Collect(context.Background(), &rm); err != nil {
@@ -378,14 +397,5 @@ func TestTheValueGuardCountsAndLogsNoWords(t *testing.T) {
 			}
 		}
 	}
-	for _, verdict := range []string{"ASKED_AGAIN", "FLAGGED", "AGREED", "UNVERIFIED"} {
-		if got := counts[verdict+"/value-guard-test"]; got != 1 {
-			t.Errorf("%s = %d, want 1 (%v)", verdict, got, counts)
-		}
-	}
-	for _, secret := range []string{"8642", "7300", "七千三", "按摩", "下周"} {
-		if strings.Contains(r.logs.String(), secret) {
-			t.Errorf("the log holds %q", secret)
-		}
-	}
+	return counts
 }
