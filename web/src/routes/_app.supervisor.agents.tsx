@@ -199,7 +199,7 @@ function AgentRow({
       </Td>
       <Td>
         <div className="flex items-baseline gap-2">
-          <CellText maxWidth="max-w-64" minWidth="min-w-upto-20 xl:min-w-upto-24" className="font-medium">
+          <CellText maxWidth="max-w-64" minWidth="min-w-upto-18 xl:min-w-upto-20" className="font-medium">
             {row.displayName}
           </CellText>
           {/* Where room is short, the username gives way before the name. */}
