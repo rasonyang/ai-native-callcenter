@@ -381,8 +381,9 @@ func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
 	o := &observerOriginate{
 		callID: callID, agentID: agentID, supervisorID: supervisorID,
 		mode: d.variable(ObserverVar), extension: d.variable("dialed_user"),
-		agentExtension: d.variable("origination_caller_id_number"),
-		legID:          d.get("Unique-ID"), attempt: 1, sentAt: d.createdAt(),
+		agentExtension:  d.variable("origination_caller_id_number"),
+		targetChannelID: d.variable(observedChannelVar),
+		legID:           d.get("Unique-ID"), attempt: 1, sentAt: d.createdAt(),
 		state: MonitoringStateConnecting, enteredAt: d.createdAt(),
 	}
 	if d.isAnswered() {
@@ -405,14 +406,12 @@ func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
 		}
 		return
 	}
+	isAgentThere := false
 	_ = c.registry.Do(callID, func(call *Call) {
-		for _, p := range call.Parties {
-			if p.IsActive() && p.ExtensionNumber == o.agentExtension {
-				o.targetChannelID = p.ChannelID
-			}
-		}
+		p := call.PartyByChannel(o.targetChannelID)
+		isAgentThere = p != nil && p.IsActive()
 	})
-	if o.targetChannelID == "" {
+	if !isAgentThere {
 		return
 	}
 	slog.InfoContext(ctx, "taking up a supervisor's monitoring leg", "callId", callID, "agentId", agentID,

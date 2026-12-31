@@ -699,12 +699,13 @@ func (a *Adapter) StopRecording(channelID, path string) error {
 // around a conversation, not a party to it.
 const ObserverVar = "aicc_observer"
 
-// The agent identities on both ends of a monitoring leg: the supervisor whose
-// phone it is and the agent it listens to. A process that did not place the leg
-// reads them back (Coordinator.adoptObserver).
+// The identities on both ends of a monitoring leg: the supervisor whose phone
+// it is, the agent it listens to, and the agent's leg. A process that did not
+// place the leg reads them back (Coordinator.adoptObserver).
 const (
-	observerAgentVar = "aicc_observer_agent_id"
-	observedAgentVar = "aicc_observed_agent_id"
+	observerAgentVar   = "aicc_observer_agent_id"
+	observedAgentVar   = "aicc_observed_agent_id"
+	observedChannelVar = "aicc_observed_channel_id"
 )
 
 // Eavesdrop lets a supervisor listen to, whisper into, or join a call. No
@@ -735,6 +736,7 @@ func (a *Adapter) Eavesdrop(supervisorPartyID, supervisorID uuid.UUID, superviso
 		ObserverVar:                    mode,
 		observerAgentVar:               supervisorID.String(),
 		observedAgentVar:               agentID.String(),
+		observedChannelVar:             targetChannelID,
 	}
 	switch mode {
 	case "WHISPER":

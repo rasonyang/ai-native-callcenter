@@ -889,9 +889,10 @@ func observerDump(m *monitorRig, legID string, extra map[string]string) map[stri
 		"Caller-Destination-Number": "1099", "Caller-Channel-Created-Time": "1798640914452906",
 		"Caller-Channel-Answered-Time": "1798640914462884", "variable_dialed_user": "1099",
 		"variable_aicc_observer": "BARGE", "variable_origination_caller_id_number": "1001",
-		"variable_sip_h_X-AICC-Call-Id":   m.callID.String(),
-		"variable_aicc_observer_agent_id": m.supervisorID.String(),
-		"variable_aicc_observed_agent_id": m.agentID.String(),
+		"variable_sip_h_X-AICC-Call-Id":     m.callID.String(),
+		"variable_aicc_observer_agent_id":   m.supervisorID.String(),
+		"variable_aicc_observed_agent_id":   m.agentID.String(),
+		"variable_aicc_observed_channel_id": m.chans[1],
 	}
 	maps.Copy(d, extra)
 	return d
@@ -961,6 +962,21 @@ func TestAfterARestartTheLegIsShownAndCanBeLeft(t *testing.T) {
 		m.cmd.sent = append(m.cmd.sent, "originate {origination_uuid="+leg+",x=y}user/1099") // the last process's
 		m.answer("+OK\n")
 		m.wantTold("CONNECTING BARGE", "UP BARGE")
+	})
+	// The agent rang an AI number, whose conversation ended with the last
+	// process: the call is in a queue, where the agent's leg is a caller's.
+	t.Run("the agent's leg has become a caller", func(t *testing.T) {
+		m := newListedRig(t)
+		if err := m.c.registry.Do(m.callID, func(call *Call) {
+			call.PartyByChannel(m.chans[1]).ExtensionNumber = ""
+		}); err != nil {
+			t.Fatal(err)
+		}
+		m.switchHolds(observerDump(m, uuid.NewString(), nil))
+		m.reconnect()
+		m.wantTold("UP BARGE")
+		m.leave()
+		m.wantTold("UP BARGE", "NONE")
 	})
 	t.Run("the agent's call is over", func(t *testing.T) {
 		m := newListedRig(t)
