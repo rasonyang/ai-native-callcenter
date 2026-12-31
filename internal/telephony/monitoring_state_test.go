@@ -933,6 +933,30 @@ func (m *monitorRig) reconnect() {
 	m.endPauses()
 }
 
+// The result can be handled as soon as the send has given up waiting for it.
+func TestAResultRightAfterTheTimeoutIsNotLost(t *testing.T) {
+	m := newMonitorRig(t)
+	o := &observerOriginate{callID: m.callID, agentID: m.agentID, supervisorID: m.supervisorID, mode: "BARGE", extension: "1099"}
+	if _, err := m.c.beginMonitoring(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	m.cmd.err = esl.ErrTimeout
+	_ = m.c.originateObserver(t.Context(), o)
+	m.answer("+OK\n")
+	m.wantTold("CONNECTING BARGE", "FAILED BARGE NOT_SENT", "UP BARGE")
+}
+
+// Nobody waits for a retry's answer, so what the switch refuses is told.
+func TestARetryTheSwitchRefusesIsTold(t *testing.T) {
+	m := newMonitorRig(t)
+	m.up("LISTEN")
+	m.monitor("WHISPER")
+	m.answer("-ERR USER_BUSY\n")
+	m.cmd.err = errors.New("link down")
+	m.endPauses()
+	m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER", "FAILED WHISPER NOT_SENT")
+}
+
 // A process that has just started finds the leg on the switch: it is shown, as
 // what it is and since when it is, and can be left. Its own ending is told, and
 // a leg still ringing is settled by its job.
@@ -1049,6 +1073,9 @@ func TestALostEventIsRepairedByAsking(t *testing.T) {
 		m.switchHolds(observerDump(m, leg, nil))
 		check(m)
 		m.wantShown("UP LISTEN")
+		if n := m.count(0, "uuid_dump "); n != 0 {
+			t.Errorf("a leg known to be up was read %d times", n)
+		}
 		m.switchHolds()
 		check(m)
 		check(m)
@@ -1071,7 +1098,7 @@ func TestALostEventIsRepairedByAsking(t *testing.T) {
 		m.endPauses()
 		m.wantTold("CONNECTING LISTEN")
 	})
-	t.Run("told before the retry's pause is over", func(t *testing.T) {
+	t.Run("the retry's pause", func(t *testing.T) {
 		m := newListedRig(t)
 		m.up("LISTEN")
 		m.monitor("WHISPER")
@@ -1079,12 +1106,84 @@ func TestALostEventIsRepairedByAsking(t *testing.T) {
 		m.c.checkMonitoring(t.Context(), m.supervisorID)
 		m.answer("-ERR USER_BUSY\n")
 		mark := len(m.cmd.sent)
-		m.endPauses()
-		if n := m.count(mark, "originate "); n != 0 {
-			t.Errorf("the phone was asked %d times after the failure was told", n)
+		m.endPauses() // the look's, then the retry's
+		if n := m.count(mark, "originate "); n != 1 {
+			t.Errorf("the phone was asked %d times, want once more", n)
 		}
+		m.answer("+OK\n")
+		m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER", "UP WHISPER")
+	})
+	t.Run("the result of a retry", func(t *testing.T) {
+		m := newListedRig(t)
+		m.up("LISTEN")
+		m.monitor("WHISPER")
+		m.switchHolds()
+		m.answer("-ERR USER_BUSY\n")
+		m.endPauses()
+		check(m)
 		m.wantShown("FAILED WHISPER " + VanishedCause)
 	})
+	t.Run("the retry's pause, at a reconnect", func(t *testing.T) {
+		m := newListedRig(t)
+		m.up("LISTEN")
+		m.monitor("WHISPER")
+		m.switchHolds()
+		if _, err := m.c.AdoptLiveChannels(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		m.answer("-ERR USER_BUSY\n")
+		m.endPauses()
+		m.answer("+OK\n")
+		m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER", "UP WHISPER")
+	})
+	t.Run("the phone's answer", func(t *testing.T) {
+		m := newListedRig(t)
+		m.monitor("BARGE")
+		m.switchHolds(observerDump(m, m.leg(), map[string]string{"Answer-State": "ringing"}))
+		check(m)
+		m.wantShown("CONNECTING BARGE")
+		m.switchHolds(observerDump(m, m.leg(), nil))
+		check(m)
+		m.wantShown("UP BARGE")
+		m.answer("+OK\n") // late, or not lost after all
+		check(m)
+		m.wantTold("CONNECTING BARGE", "UP BARGE")
+		leg := m.leg()
+		m.leave()
+		if n := m.count(0, "uuid_kill "+leg); n != 1 {
+			t.Errorf("the leg was ended %d times", n)
+		}
+	})
+	t.Run("the answer to a request that was not confirmed", func(t *testing.T) {
+		m := newListedRig(t)
+		m.cmd.err = esl.ErrTimeout
+		_ = m.c.Monitor(t.Context(), m.callID, m.agentID, m.supervisorID, "1099", "BARGE")
+		m.cmd.err = nil
+		m.switchHolds(observerDump(m, m.leg(), nil))
+		check(m)
+		m.wantTold("CONNECTING BARGE", "FAILED BARGE NOT_SENT", "UP BARGE")
+	})
+	// What happens while the switch answers holds, not the older dump.
+	for name, act := range map[string]func(m *monitorRig){
+		"left":     func(m *monitorRig) { m.leave() },
+		"hangs up": func(m *monitorRig) { m.legHangsUp(m.leg(), "NORMAL_CLEARING") },
+		"replaced": func(m *monitorRig) { m.monitor("LISTEN") },
+		"reported": func(m *monitorRig) { m.answer("+OK\n") },
+	} {
+		t.Run("the phone's answer, then "+name, func(t *testing.T) {
+			m := newListedRig(t)
+			m.monitor("BARGE")
+			m.switchHolds(observerDump(m, m.leg(), nil))
+			m.during("uuid_dump", func() { act(m) })
+			m.c.checkMonitoring(t.Context(), m.supervisorID)
+			m.wantTold(map[string][]string{
+				"left":     {"CONNECTING BARGE", "NONE"},
+				"hangs up": {"CONNECTING BARGE"},
+				"replaced": {"CONNECTING BARGE", "CONNECTING LISTEN"},
+				"reported": {"CONNECTING BARGE", "UP BARGE"},
+			}[name]...)
+		})
+	}
 	t.Run("a retry took its place", func(t *testing.T) {
 		m := newListedRig(t)
 		m.up("LISTEN")

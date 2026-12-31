@@ -211,6 +211,45 @@ describe('one press starts a mode', () => {
   })
 })
 
+describe('Stop', () => {
+  // The switch is slow: Whisper's request is out and Barge's waits for it.
+  it('takes back a press that still waits, and the next press counts', async () => {
+    const { user, server, sent, backend } = await open(monitoring())
+    let accept: (response: Response) => void = () => {}
+    server.monitor = () => new Promise<Response>((resolve) => (accept = resolve))
+    await user.click(button('Wei', 'WHISPER'))
+    await user.click(button('Wei', 'BARGE'))
+    server.shown = null
+    await user.click(screen.getByRole('button', { name: i18n.t('monitoring.stop.LISTEN') }))
+    await settle()
+    expect(backend.commands.at(-1)).toMatchObject({ method: 'DELETE', path: '/agent/monitoring' })
+    server.monitor = undefined
+    accept(new Response(null, { status: 202 }))
+    await settle()
+    expect(sent().map((r) => 'mode' in r && r.mode)).toEqual(['WHISPER'])
+    expect(pressed('Wei')).toEqual([])
+    expect(reason()).toBeNull()
+
+    await user.click(button('Wei', 'BARGE'))
+    await waitFor(() => expect(pressed('Wei')).toEqual(['BARGE']))
+  })
+
+  it('a press after it is sent, also of a mode it took back', async () => {
+    const { user, server, sent } = await open(monitoring())
+    let accept: (response: Response) => void = () => {}
+    server.monitor = () => new Promise<Response>((resolve) => (accept = resolve))
+    await user.click(button('Wei', 'WHISPER'))
+    server.shown = null
+    await user.click(screen.getByRole('button', { name: i18n.t('monitoring.stop.LISTEN') }))
+    await settle()
+    await user.click(button('Wei', 'WHISPER'))
+    server.monitor = undefined
+    accept(new Response(null, { status: 202 }))
+    await waitFor(() => expect(pressed('Wei')).toEqual(['WHISPER']))
+    expect(sent().map((r) => 'mode' in r && r.mode)).toEqual(['WHISPER', 'WHISPER'])
+  })
+})
+
 describe('a refused request', () => {
   /** Presses Listen at Wei's row and has it refused. */
   async function refused(status = 409, code = 'CONFLICT', shown: Monitoring | null = null) {

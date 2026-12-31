@@ -186,6 +186,23 @@ describe('what a supervisor monitors', () => {
       expect(words()[2]).toMatch(/^00:4\d$/)
     })
 
+  // A lost event is found by reading again. An originate that the switch did not
+  // confirm may have come up; any other failure is the last word.
+  it.each([
+    ['UP', undefined, true], ['CONNECTING', undefined, true],
+    ['FAILED', 'NOT_SENT', true], ['FAILED', 'NO_ANSWER', false],
+  ] as const)('%s %s is read again: %s', async (state, cause, isRead) => {
+    const interval = vi.spyOn(globalThis, 'setInterval')
+    const { backend } = await open(monitoring({ state, cause }))
+    const reads = () => backend.requests.filter((r) => r.path === PATH).length
+    const before = reads()
+    await act(async () => {
+      for (const [poll, ms] of interval.mock.calls) if (ms === 30_000) (poll as () => void)()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(reads() > before).toBe(isRead)
+  })
+
   it('is not there while nothing is monitored', async () => {
     await open(null)
     await screen.findByText('Zhang Wei')

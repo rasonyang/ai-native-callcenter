@@ -89,7 +89,10 @@ type observerOriginate struct {
 	endedCause string
 	// isLeaving: the supervisor asked to leave, so the leg's ending is the
 	// answer to that and not a failure.
-	isLeaving     bool
+	isLeaving bool
+	// isPausing: the phone was busy with legID and is asked again shortly, so
+	// that this leg is gone says nothing.
+	isPausing     bool
 	state         MonitoringState
 	enteredAt     time.Time
 	cause         string
@@ -320,10 +323,10 @@ func (c *Coordinator) observerInterrupted(ctx context.Context, o *observerOrigin
 	})
 }
 
-// CheckMonitoring asks the switch, in the background, whether a supervisor's
-// leg is still there. A hangup or a job result dropped while the link stayed up
+// CheckMonitoring asks the switch, in the background, what became of a
+// supervisor's leg. A hangup or a job result dropped while the link stayed up
 // would otherwise leave them listening, or connecting, to nothing until the
-// agent's call ends.
+// agent's call ends, or in the call with the page saying that they are not.
 func (c *Coordinator) CheckMonitoring(ctx context.Context, supervisorID uuid.UUID) {
 	go c.checkMonitoring(context.WithoutCancel(ctx), supervisorID)
 }
@@ -331,17 +334,20 @@ func (c *Coordinator) CheckMonitoring(ctx context.Context, supervisorID uuid.UUI
 func (c *Coordinator) checkMonitoring(ctx context.Context, supervisorID uuid.UUID) {
 	c.observerMu.Lock()
 	o := c.monitoring[supervisorID]
-	if o == nil || o.legID == "" || o.state == MonitoringStateFailed {
+	if o == nil || o.legID == "" || o.state == MonitoringStateFailed && o.cause != causeNotSent {
 		c.observerMu.Unlock()
 		return
 	}
-	legID := o.legID
+	legID, isUp := o.legID, o.state == MonitoringStateUp
 	c.observerMu.Unlock()
 	isGone := func() bool {
 		isUp, err := c.adapter.ChannelExists(legID)
 		return err == nil && !isUp
 	}
 	if !isGone() {
+		if !isUp {
+			c.checkAnswered(ctx, o, legID)
+		}
 		return
 	}
 	// Its events may be on their way, or the channel not made yet.
@@ -352,7 +358,7 @@ func (c *Coordinator) checkMonitoring(ctx context.Context, supervisorID uuid.UUI
 		c.observerMu.Lock()
 		defer c.observerMu.Unlock()
 		isHeld := c.observers[o.extension] == legID
-		if c.monitoring[supervisorID] != o || o.legID != legID || o.state == MonitoringStateFailed ||
+		if c.monitoring[supervisorID] != o || o.legID != legID || o.isPausing || o.state == MonitoringStateFailed ||
 			o.state == MonitoringStateUp && !isHeld {
 			return
 		}
@@ -365,6 +371,22 @@ func (c *Coordinator) checkMonitoring(ctx context.Context, supervisorID uuid.UUI
 		o.isInterrupted = o.state == MonitoringStateUp
 		c.enterMonitoring(ctx, o, MonitoringStateFailed, cause)
 	})
+}
+
+// checkAnswered shows a leg as up whose phone has answered without its job's
+// result having been read.
+func (c *Coordinator) checkAnswered(ctx context.Context, o *observerOriginate, legID string) {
+	d, err := c.adapter.dumpHeaders(legID)
+	if err != nil || !d.isAnswered() {
+		return
+	}
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	if c.observers[o.extension] != legID || o.state == MonitoringStateUp {
+		return // it has ended, was replaced or left, or has reported since
+	}
+	delete(c.monitorJobs, o.extension)
+	c.observerCameUp(ctx, o)
 }
 
 // adoptObserver takes up a monitoring leg the switch has and this process does
@@ -443,7 +465,7 @@ func (c *Coordinator) closeVanishedObservers(ctx context.Context, listed map[str
 			}
 			c.observerMu.Lock()
 			defer c.observerMu.Unlock()
-			if o.legID != legID || o.state == MonitoringStateFailed {
+			if o.legID != legID || o.isPausing || o.state == MonitoringStateFailed {
 				return
 			}
 			if c.observers[o.extension] == legID {
@@ -461,8 +483,9 @@ func (c *Coordinator) closeVanishedObservers(ctx context.Context, listed map[str
 // overtaken sends nothing.
 //
 // A send that fails is not awaited: its error is the caller's to report (the
-// request's answer, or retryObserver's log line), and a late result for it
-// finds nothing to act on, so it is reported once.
+// request's answer, or retryObserver's log line). The state changes in the same
+// step as the wait ends, so a late result finds the one or the other. A first
+// send that certainly did not run leaves no state: the request's answer says so.
 //
 // Nothing here runs on a call's actor: the agent's leg was read from it
 // before the first attempt, and the command goes out with bgapi from the
@@ -478,7 +501,7 @@ func (c *Coordinator) originateObserver(ctx context.Context, o *observerOriginat
 		return nil
 	}
 	o.attempt++
-	o.legID, o.endedCause, o.sentAt = legID.String(), "", time.Now()
+	o.legID, o.endedCause, o.isPausing, o.sentAt = legID.String(), "", false, time.Now()
 	attempt := o.attempt
 	c.observers[o.extension] = o.legID
 	c.monitorJobs[o.extension] = o
@@ -495,6 +518,11 @@ func (c *Coordinator) originateObserver(ctx context.Context, o *observerOriginat
 			return nil // it has reported, so it was sent, or it is no longer wanted
 		}
 		delete(c.monitorJobs, o.extension)
+		if attempt > 1 || errors.Is(err, esl.ErrTimeout) {
+			c.enterMonitoring(ctx, o, MonitoringStateFailed, causeNotSent)
+		} else {
+			c.dropMonitoring(ctx, o)
+		}
 	}
 	return err
 }
@@ -533,6 +561,7 @@ func (c *Coordinator) HandleJob(ctx context.Context, ev SwitchEvent) {
 	}
 	attempt := o.attempt
 	isRetried := !ev.IsJobOK && ev.JobCause == causeUserBusy && o.hasEndedLeg && !o.isLeaving && attempt <= observerBusyRetries
+	o.isPausing = isRetried
 	if !isRetried {
 		// Settled: up, or failed for good.
 		delete(c.monitorJobs, o.extension)
@@ -545,6 +574,8 @@ func (c *Coordinator) HandleJob(ctx context.Context, ev SwitchEvent) {
 		}
 	case o.isLeaving:
 		c.dropMonitoring(ctx, o)
+	case !isRetried:
+		c.enterMonitoring(ctx, o, MonitoringStateFailed, ev.JobCause)
 	}
 	c.observerMu.Unlock()
 
@@ -556,7 +587,7 @@ func (c *Coordinator) HandleJob(ctx context.Context, ev SwitchEvent) {
 			"attempt", attempt, "retryAfterMs", observerBusyRetryPause.Milliseconds())
 		c.afterFunc(observerBusyRetryPause, func() { c.retryObserver(ctx, o) })
 	default:
-		c.observerFailed(ctx, o, attempt, ev.JobCause, ev.JobCause)
+		logObserverFailed(ctx, o, attempt, ev.JobCause)
 	}
 }
 
@@ -583,17 +614,12 @@ func (c *Coordinator) retryObserver(ctx context.Context, o *observerOriginate) {
 	c.observerMu.Lock()
 	attempt := o.attempt
 	c.observerMu.Unlock()
-	c.observerFailed(ctx, o, attempt, err.Error(), causeNotSent)
+	logObserverFailed(ctx, o, attempt, err.Error())
 }
 
-// observerFailed is where a monitoring leg that did not come up ends: one line
-// in the log, and the state its supervisor is shown, unless they asked to leave
-// it. The request was answered 202 when its first originate was sent, so this
-// is the only account of the supervisor being connected to nothing.
-func (c *Coordinator) observerFailed(ctx context.Context, o *observerOriginate, attempts int, cause, shownCause string) {
-	c.observerMu.Lock()
-	c.enterMonitoring(ctx, o, MonitoringStateFailed, shownCause)
-	c.observerMu.Unlock()
+// logObserverFailed is the one line in the log about a monitoring leg that did
+// not come up. The request was answered 202 when its first originate was sent.
+func logObserverFailed(ctx context.Context, o *observerOriginate, attempts int, cause string) {
 	slog.WarnContext(ctx, "the supervisor's monitoring leg failed",
 		"callId", o.callID, "mode", o.mode, "supervisorExtension", o.extension,
 		"cause", cause, "attempts", attempts)

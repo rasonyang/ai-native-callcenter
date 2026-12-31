@@ -125,6 +125,9 @@ export function useRoster(enabled: boolean) {
 
 const MONITOR_KEY = ['calls', 'monitor'] as const
 
+/** The presses that a later Stop took back. One still waiting is not sent. */
+const withdrawn = new WeakSet<object>()
+
 /**
  * Listen to, whisper into or join an agent's call. The phone it rings is the
  * supervisor's own, resolved by the server — there is nothing to ask and
@@ -141,8 +144,11 @@ export function useMonitorCall() {
   return useMutation({
     mutationKey: MONITOR_KEY,
     scope: { id: 'monitor' },
-    mutationFn: ({ callId, ...body }: { callId: string } & MonitorRequest) =>
-      callApi.monitor(callId, body),
+    mutationFn: async (press: { callId: string } & MonitorRequest) => {
+      if (withdrawn.has(press)) return
+      const { callId, ...body } = press
+      await callApi.monitor(callId, body)
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: MONITORING_KEY }),
   })
 }
@@ -150,7 +156,8 @@ export function useMonitorCall() {
 export const MONITORING_KEY = ['agent', 'monitoring'] as const
 
 /** How often a leg shown as up or connecting is asked about, which has the
- *  server check it on the switch: a lost hangup sends no event. */
+ *  server check it on the switch: a lost hangup sends no event. So is one the
+ *  switch did not confirm, which may have come up after all. */
 const MONITORING_POLL_MS = 30_000
 
 /** What this account monitors, or null. Its events update it in place. */
@@ -160,7 +167,9 @@ export function useMonitoring(enabled: boolean) {
     enabled,
     retry: false,
     refetchInterval: ({ state }) =>
-      state.data && state.data.state !== 'FAILED' ? MONITORING_POLL_MS : false,
+      state.data && (state.data.state !== 'FAILED' || state.data.cause === 'NOT_SENT')
+        ? MONITORING_POLL_MS
+        : false,
     queryFn: async () => (await callApi.monitoring()) ?? null,
   })
 }
@@ -174,16 +183,23 @@ export function latestMonitoring(queryClient: QueryClient) {
   const asked = queryClient
     .getMutationCache()
     .findAll({ mutationKey: MONITOR_KEY, status: 'pending' })
+    .map((press) => press.state.variables as { callId: string } & MonitorRequest)
+    .filter((press) => !withdrawn.has(press))
     .at(-1)
-  if (asked) return asked.state.variables as { callId: string } & MonitorRequest
+  if (asked) return asked
   const monitoring = queryClient.getQueryData<Monitoring | null>(MONITORING_KEY)
   return monitoring?.state === 'FAILED' ? undefined : monitoring
 }
 
-/** Takes this account off the call it monitors. */
+/** Takes this account off the call it monitors, and back every press before it. */
 export function useLeaveMonitoring() {
   const queryClient = useQueryClient()
   return useMutation({
+    onMutate: () => {
+      for (const press of queryClient.getMutationCache().findAll({ mutationKey: MONITOR_KEY, status: 'pending' })) {
+        withdrawn.add(press.state.variables as object)
+      }
+    },
     mutationFn: callApi.leaveMonitoring,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: MONITORING_KEY }),
   })

@@ -1928,17 +1928,7 @@ func (c *Coordinator) Monitor(ctx context.Context, callID, agentID, supervisorID
 	// The error is the first send's only. What the switch then does with the
 	// originate arrives later as its BACKGROUND_JOB (HandleJob), after this
 	// request has been answered.
-	err = c.originateObserver(ctx, o)
-	if err != nil {
-		c.observerMu.Lock()
-		defer c.observerMu.Unlock()
-		if errors.Is(err, esl.ErrTimeout) {
-			c.enterMonitoring(ctx, o, MonitoringStateFailed, causeNotSent)
-		} else {
-			c.dropMonitoring(ctx, o) // the request's answer says so
-		}
-	}
-	return err
+	return c.originateObserver(ctx, o)
 }
 
 // EndMonitoring hangs up the monitoring leg at a supervisor's phone, if one is
