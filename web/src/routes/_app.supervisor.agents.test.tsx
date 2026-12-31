@@ -373,13 +373,17 @@ const minted = ({ backend }: App) =>
 /** The page has asked the extension, and an unmarked page has its verdict. */
 async function phoneSettled() {
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, FIRST_HELLO_TIMEOUT_MS + 300)))
+  // What the page does about the verdict (a phone session it asks for by itself)
+  // begins only when the wait above is over.
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)))
 }
 
 /** The extension stays on the page and stops answering. */
 async function loseContact({ extension }: App) {
   extension!.mark()
-  await settle()
   extension!.silence()
+  // An answer still on its way would count as contact.
+  await phoneSettled()
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   act(() => void window.dispatchEvent(new Event('focus')))
   act(() => void vi.advanceTimersByTime(HELLO_TIMEOUT_MS * HELLO_ATTEMPTS))
@@ -392,7 +396,7 @@ const MANUAL = { provisionStatus: 'OVERRIDDEN', credentialSource: 'MANUAL' } as 
 interface PhoneCase {
   name: string
   with: NonNullable<Parameters<typeof open>[1]>
-  then?: (app: App) => Promise<void>
+  after?: (app: App) => Promise<void>
 }
 
 describe('a phone that is not set up in this browser', () => {
@@ -454,7 +458,7 @@ describe('a phone that is set up and not ready', () => {
   const chip = (key: string) => i18n.t(`phone.chip.${key}`)
   const lost = () => `${i18n.t('phone.lost.title')}${i18n.t('phone.lost.text')}`
   it.each<PhoneCase & { says: () => string; action?: string }>([
-    { name: 'contact lost', with: {}, then: loseContact, says: lost, action: 'phone.lost.action' },
+    { name: 'contact lost', with: {}, after: loseContact, says: lost, action: 'phone.lost.action' },
     {
       name: 'registration failed',
       with: { presence: UNREGISTERED, extension: { state: { registration: 'FAILED' } } },
@@ -504,18 +508,18 @@ describe('a phone that is set up and not ready', () => {
       says: () => i18n.t('phone.noExtension'),
     },
   ])('$name: the line and the row of the press say it, and nothing is sent', async (
-    { with: setup, then, says, action },
+    { with: setup, after, says, action },
   ) => {
     const app = await open(null, setup)
     const { user, sent } = app
     await phoneSettled()
-    await then?.(app)
+    await after?.(app)
     expect(reason()).toBeNull()
     expect(card()).toBeNull()
-    expect(line()!.querySelector('p')!.textContent).toBe(says())
+    await waitFor(() => expect(line()?.querySelector('p')?.textContent).toBe(says()))
 
-    /** The one action, the same at both places; it is pressed where that shows in the page. */
-    const act1 = async (place: HTMLElement) => {
+    /** The one action, the same at both places. The reload is only looked at. */
+    const offers = async (place: HTMLElement) => {
       if (!action) {
         expect(within(place).queryAllByRole('button')).toEqual([])
         expect(within(place).queryAllByRole('link')).toEqual([])
@@ -530,7 +534,7 @@ describe('a phone that is set up and not ready', () => {
         await waitFor(() => expect(minted(app)).toBe(before + 1))
       }
     }
-    await act1(line()!)
+    await offers(line()!)
     for (const mode of MODES) {
       // oxlint-disable-next-line no-await-in-loop
       await user.click(button('Wei', mode))
@@ -539,7 +543,7 @@ describe('a phone that is set up and not ready', () => {
       expect(row('Wei')).toContainElement(reason())
       expect(reason()!.querySelector('p')!.textContent).toBe(says())
       // oxlint-disable-next-line no-await-in-loop
-      await act1(reason()!)
+      await offers(reason()!)
       // oxlint-disable-next-line no-await-in-loop
       await user.keyboard('{Escape}')
       expect(reason()).toBeNull()
@@ -605,8 +609,8 @@ describe('a phone that is set up and not ready', () => {
     app.server.shown = null
     await app.user.click(screen.getByRole('button', { name: i18n.t('monitoring.stop.LISTEN') }))
     await settle()
+    await waitFor(() => expect(pressed('Wei')).toEqual([]))
     expect(app.backend.commands.at(-1)).toMatchObject({ method: 'DELETE', path: '/agent/monitoring' })
-    expect(pressed('Wei')).toEqual([])
   })
 })
 
