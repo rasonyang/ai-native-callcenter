@@ -959,6 +959,10 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// words as a wait line is: not a claim of the model's, nor
 					// its goodbye (#797, phase_line.go).
 					isFlowLine := event.isPhaseLine && o.isFlowLineWords(event, &actions.phaseLine, log)
+					if !event.IsAside && !event.isUnheard {
+						// The flow's own line too: the caller answers it as any.
+						guard.value.onBotSaid(event.Turn, event.Text)
+					}
 					if !event.IsAside && !event.isUnheard && !isFlowLine {
 						found := claims.onBotSaid(event.Turn, event.Text)
 						reportClaims(event.Turn, found)
@@ -1124,6 +1128,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				bargedTurn = event.Turn
 				actions.onBargeIn(event)
 				claims.onBargeIn(event.Turn)
+				guard.value.onBargeIn(event)
 				fw.due = nil
 				guard.onCallerActed()
 
@@ -1385,6 +1390,22 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	isReplayOwed, didDispatch := false, false
 	refusal := o.refusesHangup(event, batch, guard, session.CanAnswerQuietly(), runtime, actions, log)
 	var replay *openCut
+	record := recorder.toolResult
+	// run is the call past the guards of its move: a slot value is judged
+	// against the caller's words (#198, value_guard.go), and the tool runs.
+	run := func() {
+		question, isContradicted := o.judgeSlotValue(event, &guard.value, session, runtime, actions, log)
+		if question != "" {
+			output = question
+			return
+		}
+		if isContradicted {
+			record = recorder.contradictedResult
+		}
+		o.keepRefused(event, &guard.value, runtime, recorder, log)
+		didDispatch = true
+		output, moved = o.dispatch(ctx, event, batch, session, runtime, actions, log)
+	}
 	switch {
 	case refusal != refusalNone:
 		// The response was answering the caller, or the caller has done nothing
@@ -1414,16 +1435,14 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		var replays int
 		output, replay, replays, isRefused = o.refusesInterest(event, &guard.interest, session, runtime, actions, log)
 		if !isRefused {
-			didDispatch = true
-			output, moved = o.dispatch(ctx, event, batch, session, runtime, actions, log)
+			run()
 			break
 		}
 		if replay != nil {
 			defer o.sayOpeningAgainWithin(replay, replays, session, runtime, actions, log)
 		}
 	default:
-		didDispatch = true
-		output, moved = o.dispatch(ctx, event, batch, session, runtime, actions, log)
+		run()
 		if isWordless && flow.IsToolOutputOK(output) {
 			// Counted, never acted on: the hangup runs as it would anyway.
 			guard.wordless.onHangupPassed(flow.ParseHangupReason(event.ToolArgs), event.Turn, node)
@@ -1448,7 +1467,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	// of this response's and any later one's; a terminal phase is never left,
 	// so no later move of the response can take it back.
 	if (moved != "" && runtime.Engine().IsSilentTerminal()) || session.isSealedNow() {
-		o.answerInSilence(event, output, moved, refusal, batch, session, runtime, actions, recorder, log)
+		o.answerInSilence(event, output, moved, refusal, record, batch, session, runtime, actions, recorder, log)
 		return
 	}
 
@@ -1459,7 +1478,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		if !isRefusalHeld {
 			// A held refusal's line is written when it is sent: which text it
 			// carries is decided then.
-			recorder.toolResult(event.ToolName, output, moved)
+			record(event.ToolName, output, moved)
 		}
 		if moved == "" && runtime.IsInstructionStale() {
 			// Nothing is armed and no line is said: the phase did not change.
@@ -1516,7 +1535,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	// instruction still reaches the model, as the standing instructions.
 	output = provider.MergeHint(output,
 		provider.SayExactly(runtime.Announce(), runtime.Engine().Lang()))
-	recorder.toolResult(event.ToolName, output, moved)
+	record(event.ToolName, output, moved)
 
 	// Before the answer, both of them. The instructions first, so the turn the
 	// answer asks for runs under the terminal phase's. The ending second: it
@@ -1568,7 +1587,7 @@ func (o *Orchestrator) answerNow(event Event, output string, batch *toolBatch,
 // by the seal. A held refusal of a hangup goes with the text for a refusal
 // read with the caller's next words, as a quiet one does in closeToolBatch.
 func (o *Orchestrator) answerInSilence(event Event, output, moved string, refusal guardRefusal,
-	batch *toolBatch, session *Session, runtime *flow.Runtime, actions *callActions,
+	record func(name, output, movedTo string), batch *toolBatch, session *Session, runtime *flow.Runtime, actions *callActions,
 	recorder *callRecorder, log *slog.Logger) {
 
 	if moved != "" {
@@ -1595,7 +1614,7 @@ func (o *Orchestrator) answerInSilence(event Event, output, moved string, refusa
 	if refusal != refusalNone {
 		output = refusal.output(runtime, event.ToolName, false, false)
 	}
-	recorder.toolResult(event.ToolName, output, moved)
+	record(event.ToolName, output, moved)
 	o.answerWithoutATurn(event.ToolCallID, event.ToolName, output, session, log)
 }
 

@@ -61,6 +61,34 @@
       }
     },
     {
+      "name": "预算和时间先复述确认再记录,更正覆盖旧值(#198)",
+      "lang": "zh",
+      "caller": "13900001112",
+      "steps": [
+        {"exchange": "方便。", "expect": {"phase": "greet", "instructionContains": [
+          "用一句短话把你听到的复述给用户,问对不对", "用户还没确认,就不要调用 record_budget 和 record_timeline", "这句确认不算重复提问", "已记录的不要再问"]}},
+        {"call": "record_interest", "args": {"value": "high"}},
+        {"exchange": "五千,不对,四千。"},
+        {"call": "record_budget", "args": {"value": "四千"}, "expect": {"slots": {"budget": "四千"}, "instructionContains": ["预算=四千"]}},
+        {"call": "record_budget", "args": {"value": "四千五"}, "expect": {"slots": {"budget": "四千五"}, "instructionContains": ["预算=四千五"]}},
+        {"exchange": "时间不好说。"},
+        {"call": "lead_submit", "args": {"notes": ""}, "expect": {"result": {"recorded": "1"}}}
+      ],
+      "expect": {"slots": {"interest": "high", "budget": "四千五"}, "ending": "none"}
+    },
+    {
+      "name": "a budget is said back before it is recorded (#198)",
+      "lang": "en",
+      "caller": "13900001113",
+      "steps": [
+        {"exchange": "Around five thousand.", "expect": {"phase": "greet", "instructionContains": [
+          "say what you heard back to the caller in one short question and wait for the answer",
+          "Never call record_budget or record_timeline before you have said the value back", "Never ask a recorded question again"]}},
+        {"call": "record_budget", "args": {"value": "around 5000"}, "expect": {"slots": {"budget": "around 5000"}}}
+      ],
+      "expect": {"path": ["greet"]}
+    },
+    {
       "name": "caller is not interested from the start",
       "lang": "zh",
       "caller": "13900002222",

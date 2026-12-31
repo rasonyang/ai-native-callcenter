@@ -101,15 +101,63 @@
       "expect": {"path": ["welcome"], "ending": "take_message"}
     },
     {
-      "name": "a bot that only chats is closed by the tool-less wall",
-      "description": "maxTurnsWithoutTool is 10: the 11th tool-less reply to the caller sends the call to the closing phase.",
+      "name": "a chat where the number is taken outlives the wall and ends by silence",
+      "description": "welcome takes the repair number (isCollectingNumber, #220), so maxTurnsWithoutTool (10) does not count there: a chat goes on, and three silences end it.",
       "lang": "en",
       "caller": "13800006666",
       "steps": [
-        {"repeat": 10, "exchange": "and what about the battery?", "expect": {"phase": "welcome"}},
-        {"exchange": "and the camera?", "expect": {"phase": "finish"}}
+        {"repeat": 12, "exchange": "and what about the battery?", "expect": {"phase": "welcome", "slots": {"turnsWithoutTool": 0}}},
+        {"repeat": 2, "noInput": true, "expect": {"phase": "welcome"}},
+        {"noInput": true, "expect": {"phase": "finish"}}
       ],
       "expect": {"path": ["welcome", "finish"]}
+    },
+    {
+      "name": "a bot that only chats is closed by the tool-less wall",
+      "description": "maxTurnsWithoutTool is 10: in a phase that takes no number, the 11th tool-less reply to the caller sends the call to the closing phase.",
+      "lang": "en",
+      "caller": "13800006667",
+      "steps": [
+        {"repeat": 3, "call": "repair_status", "args": {"rma": "RMA0001"}},
+        {"repeat": 10, "exchange": "and what about the battery?", "expect": {"phase": "need_transfer"}},
+        {"exchange": "and the camera?", "expect": {"phase": "finish"}}
+      ],
+      "expect": {"path": ["welcome", "need_transfer", "finish"]}
+    },
+    {
+      "name": "报号:一个字一个字地报,拼满后复述确认再查询(#220)",
+      "description": "单号分十二次报、每次都没有工具调用,通话不会被 maxTurnsWithoutTool 关掉;查到第一张后再分几次报第二张,也一样。",
+      "lang": "zh",
+      "caller": "13800009991",
+      "steps": [
+        {"exchange": "查一下维修进度。", "expect": {"phase": "welcome", "instructionContains": [
+          "一口气说出完整单号(只说4位数字也算完整),就直接调用 repair_status", "没拼满4位数字,就只用几个字请对方接着报", "拼满4位数字后,先逐位复述一遍"]}},
+        {"repeat": 12, "exchange": "零", "expect": {"phase": "welcome"}},
+        {"call": "repair_status", "args": {"rma": "RMA1001"}, "expect": {"phase": "repair_report", "result": {"found": "1"},
+          "instructionContains": ["不要猜剩下的数字,也不要调用 repair_status;拼满后逐位复述,问对不对,对方说“对”之后才调用 repair_status", "拼满后逐位复述"]}},
+        {"repeat": 12, "exchange": "零", "expect": {"phase": "repair_report"}},
+        {"call": "repair_status", "args": {"rma": "RMA1002"}, "expect": {"phase": "repair_report_multi",
+          "slots": {"repair_status.foundOrders": "RMA1001, RMA1002"},
+          "instructionContains": ["不要猜剩下的数字,也不要调用 repair_status;拼满后逐位复述,问对不对,对方说“对”之后才调用 repair_status", "拼满后逐位复述"]}},
+        {"repeat": 12, "exchange": "零", "expect": {"phase": "repair_report_multi"}}
+      ],
+      "expect": {"path": ["welcome", "repair_report", "repair_report_multi"], "toolsRun": ["repair_status", "repair_status"]}
+    },
+    {
+      "name": "spelled number: joined, read back, then looked up (#220)",
+      "lang": "en",
+      "caller": "13800009992",
+      "steps": [
+        {"exchange": "I want to check a repair.", "expect": {"phase": "welcome", "instructionContains": [
+          "says the whole number in one go (the 4 digits alone count as whole), call repair_status right away",
+          "With fewer than 4 digits, only ask for the rest in a few words", "read it back character by character and ask whether it is right"]}},
+        {"repeat": 12, "exchange": "zero", "expect": {"phase": "welcome"}},
+        {"call": "repair_status", "args": {"rma": "RMA1001"}, "expect": {"phase": "repair_report", "result": {"found": "1"},
+          "instructionContains": ["without guessing the remaining digits or calling repair_status; once it has its 4 digits, read it back character by character, ask whether it is right, and call repair_status only after the caller says yes", "more letters or digits instead of a yes do not confirm it"]}},
+        {"call": "repair_status", "args": {"rma": "RMA1002"}, "expect": {"phase": "repair_report_multi",
+          "instructionContains": ["without guessing the remaining digits or calling repair_status; once it has its 4 digits, read it back character by character, ask whether it is right, and call repair_status only after the caller says yes", "more letters or digits instead of a yes do not confirm it"]}}
+      ],
+      "expect": {"path": ["welcome", "repair_report", "repair_report_multi"]}
     },
     {
       "name": "a tool-using bot is not closed by the wall",

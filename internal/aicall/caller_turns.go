@@ -61,6 +61,9 @@ type callerTurn struct {
 	// or while a cut opening was owed, before the caller had heard the
 	// opening's final clause (isOverUnheardOpening, noteOpeningCut).
 	isOpeningUnheard bool
+	// afterTurn is the bot turn that was the latest when it began: the one the
+	// caller was answering (value_guard.go).
+	afterTurn int
 	// The final transcript, when it came, and when.
 	isFinal bool
 	text    string
@@ -225,6 +228,7 @@ func (s *Session) openingTailLocked(queued int) (tail openingTail, ok bool) {
 // anything acts on the speech (a barge-in flushes the audio it is dated by).
 func (s *Session) noteCallerStarted(itemID string) {
 	isUnheard := s.isOverUnheardOpening()
+	afterTurn := s.currentTurn()
 	now := time.Now()
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
@@ -233,7 +237,7 @@ func (s *Session) noteCallerStarted(itemID string) {
 		s.ct.openingCutAt = time.Time{}
 	}
 	s.ct.seq++
-	s.ct.add(&callerTurn{seq: s.ct.seq, itemID: itemID, isOpeningUnheard: isUnheard,
+	s.ct.add(&callerTurn{seq: s.ct.seq, itemID: itemID, isOpeningUnheard: isUnheard, afterTurn: afterTurn,
 		done: make(chan struct{})})
 }
 
@@ -338,6 +342,7 @@ func (s *Session) noteCallerStopped(itemID string) {
 // caller's turn for the utterance was asked for (AnswerCallerTurn). Speech the
 // session never saw start is an utterance of its own.
 func (s *Session) noteCallerAnswerAsked(itemID string) {
+	afterTurn := s.currentTurn()
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
 	t := s.ct.byID(itemID)
@@ -346,7 +351,7 @@ func (s *Session) noteCallerAnswerAsked(itemID string) {
 	}
 	if t == nil {
 		s.ct.seq++
-		t = &callerTurn{seq: s.ct.seq, itemID: itemID, done: make(chan struct{})}
+		t = &callerTurn{seq: s.ct.seq, itemID: itemID, afterTurn: afterTurn, done: make(chan struct{})}
 		s.ct.add(t)
 	}
 	t.isStopped, t.isAnswerAsked = true, true
@@ -380,6 +385,7 @@ func (s *Session) noteCallerFinal(itemID, text string, isDeclined bool) *assista
 	}
 	s.noteMachineWording(text)
 	hit := s.noteAssistantShape(text)
+	afterTurn := s.currentTurn()
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
 	t := s.ct.byID(itemID)
@@ -392,7 +398,7 @@ func (s *Session) noteCallerFinal(itemID, text string, isDeclined bool) *assista
 	if t == nil {
 		s.ct.seq++
 		t = &callerTurn{seq: s.ct.seq, itemID: itemID, isStopped: true, isAnswerAsked: !isDeclined,
-			done: make(chan struct{})}
+			afterTurn: afterTurn, done: make(chan struct{})}
 		s.ct.add(t)
 	}
 	t.isFinal, t.text, t.finalAt = true, text, time.Now()
@@ -434,6 +440,28 @@ func (s *Session) callerFinal(t *callerTurn) (text string, isFinal bool, finalAt
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
 	return t.text, t.isFinal, t.finalAt, t.isOpeningUnheard
+}
+
+// callerLine is one caller utterance as the value guard reads it.
+type callerLine struct {
+	// text is its final transcript, empty while there is none.
+	text string
+	// afterTurn is callerTurn.afterTurn.
+	afterTurn int
+}
+
+// callerLinesUpTo are the utterances kept up to and including t, the latest
+// first, without the acknowledgements the session declined.
+func (s *Session) callerLinesUpTo(t *callerTurn) []callerLine {
+	s.ct.mu.Lock()
+	defer s.ct.mu.Unlock()
+	var lines []callerLine
+	for i := len(s.ct.list) - 1; i >= 0; i-- {
+		if u := s.ct.list[i]; u.seq <= t.seq && !u.isDeclined {
+			lines = append(lines, callerLine{text: u.text, afterTurn: u.afterTurn})
+		}
+	}
+	return lines
 }
 
 // awaitCallerFinal waits for an utterance's final transcript, at most

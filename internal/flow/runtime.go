@@ -325,6 +325,47 @@ func (r *Runtime) IsSlotTool(name string) bool {
 	return ok && tool.Kind == ToolKindSlot
 }
 
+// SpokenSlotValue is what a call of the named tool would record, when Dispatch
+// would run it as a slot tool and the value holds a number, an amount or a date
+// (#198): the application compares it with the caller's words before the call
+// runs. ok is false for anything else, a slot tool with an enum included: its
+// value is a label, not what the caller said. It reads and changes nothing.
+func (r *Runtime) SpokenSlotValue(name, arguments string) (slot, value string, ok bool) {
+	if !r.IsSlotTool(name) {
+		return "", "", false
+	}
+	tool := r.engine.Spec().Tools[name]
+	value, err := cleanSlotValue(tool, parseArguments(arguments)[slotToolValueArg])
+	if err != nil || len(tool.Enum) > 0 || !HasSpokenValue(value) {
+		return "", "", false
+	}
+	return tool.Slot, value, true
+}
+
+// RecordSlotValue records a slot tool's value and nothing else: no move follows
+// it. It is for a value that was refused and that the caller will not be asked
+// about (#198).
+func (r *Runtime) RecordSlotValue(name, arguments string) string {
+	return r.recordSlot(r.engine.Spec().Tools[name], parseArguments(arguments)).asToolOutput()
+}
+
+// RefuseAsContradicted is the answer to a slot tool whose value is not the one
+// the caller's transcript shows (#198): a refusal as a conversation, ok=0, with
+// the phase's instruction as the way on; nothing is recorded. It does not name
+// the transcript's value: which side misheard is not known, and only the caller
+// can say. It says that confirming is no second asking, because a flow tells
+// the model to ask each question once. It logs nothing.
+func (r *Runtime) RefuseAsContradicted(name string) string {
+	reason := "the caller may have said a different value from this one, so nothing was recorded. " +
+		"Say the value you heard back to them in one short question and wait for their answer; this is a " +
+		"confirmation, not asking the question again. Then call " + name + " with the value they confirm"
+	if r.engine.Lang() == LangZH {
+		reason = "来电者说的可能不是这个数值,所以没有记录。用一句短话把你听到的数值复述给对方,问对不对,等对方回答;" +
+			"这是确认,不算把问题再问一遍。对方确认或更正之后,再用确认后的数值调用 " + name
+	}
+	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
+}
+
 func (r *Runtime) OnToolReplyNotComing() { r.engine.OnToolReplyNotComing() }
 
 func (r *Runtime) BeginToolBatch() { r.engine.BeginToolBatch() }

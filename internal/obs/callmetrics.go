@@ -62,6 +62,7 @@ var (
 	botClaimCues       metric.Int64Counter
 	botWordlessHangups metric.Int64Counter
 	botLeadGuard       metric.Int64Counter
+	botSlotValues      metric.Int64Counter
 	botMachineAnswered metric.Int64Counter
 	botFirstMedia      metric.Int64Histogram
 	botFirstAudio      metric.Int64Histogram
@@ -258,6 +259,15 @@ func init() {
 			"other words), UNCONFIRMED (words not known, let through: a later response on the "+
 			"same caller turn, or an ending under way). Read from the caller's transcript, so a "+
 			"signal rather than proof."))
+	botSlotValues, _ = meter.Int64Counter("aicc_bot_slot_values_total",
+		metric.WithDescription("Slot tool calls whose value holds a number, an amount or a "+
+			"date, as the value guard compared them with the caller's transcript before they "+
+			"ran, by verdict and provider. AGREED (the caller said it, or confirmed it when the "+
+			"bot said it back), ASKED_AGAIN (it contradicted them and was refused, once per slot "+
+			"and call, so that the model confirms it), FLAGGED (it contradicted them and was "+
+			"recorded: asked about once already, or an ending under way; its TOOL_RESULT line "+
+			"says so), UNVERIFIED (the transcript was missing or settled nothing; recorded). "+
+			"Read from the caller's transcript, so a signal rather than proof."))
 	botMachineAnswered, _ = meter.Int64Counter("aicc_bot_machine_answered_calls_total",
 		metric.WithDescription("AI calls the platform placed to a customer that were marked as "+
 			"answered by a machine, once per call, by category and provider: a final caller "+
@@ -837,6 +847,27 @@ func RecordMachineAnswered(category, provider string) {
 	}
 	botMachineAnswered.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("category", category), attribute.String("provider", provider)))
+}
+
+// What the value guard concluded about a slot value (RecordSlotValue, #198).
+const (
+	// SlotValueAgreed: the caller said the value or confirmed it; it ran.
+	SlotValueAgreed = "AGREED"
+	// SlotValueAskedAgain: it contradicted the caller's words; refused.
+	SlotValueAskedAgain = "ASKED_AGAIN"
+	// SlotValueFlagged: it contradicted them, and it ran.
+	SlotValueFlagged = "FLAGGED"
+	// SlotValueUnverified: the transcript settled nothing; it ran.
+	SlotValueUnverified = "UNVERIFIED"
+)
+
+// RecordSlotValue counts one slot value the value guard judged (SlotValue*).
+func RecordSlotValue(verdict, provider string) {
+	if botSlotValues == nil {
+		return
+	}
+	botSlotValues.Add(context.Background(), 1, metric.WithAttributes(
+		attribute.String("verdict", verdict), attribute.String("provider", provider)))
 }
 
 // RecordLeadGuard counts one call the lead guard judged (#612), by what it

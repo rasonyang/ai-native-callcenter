@@ -472,7 +472,10 @@ func (e *Engine) OnCallerKeyed() {
 //     result's turn. When the result was sent without asking for a turn
 //     (Node.IsCallerNext), there is no such turn and OnToolReplyNotComing
 //     takes the skip back;
-//   - a turn cut short never finished replying to anybody.
+//   - a turn cut short never finished replying to anybody;
+//   - a reply in a phase that is collecting a number (Node.IsCollectingNumber)
+//     answers one piece of it: the number is on its way, and the wall would
+//     close the call on a caller who is spelling it (#220).
 //
 // A transcript that arrives late is therefore charged to the next reply, or
 // dropped when a tool intervenes, never counted twice: the wall can only be
@@ -492,7 +495,7 @@ func (e *Engine) OnBotTurnDone(isToolCall, isInterrupted bool) bool {
 		e.isCallerAwaitingReply = false
 	case e.isCallerAwaitingReply:
 		e.isCallerAwaitingReply = false
-		if !e.current.IsTerminal && e.spec.Global.MaxTurnsWithoutTool > 0 {
+		if !e.current.IsTerminal && !e.current.IsCollectingNumber && e.spec.Global.MaxTurnsWithoutTool > 0 {
 			e.turnsWithoutTool++
 			e.slots["turnsWithoutTool"] = e.turnsWithoutTool
 		}
