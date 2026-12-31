@@ -361,6 +361,8 @@ func (s *Server) router() chi.Router {
 					private.Patch("/calls/{callId}/user-data", op.PatchUserData)
 					private.Get("/calls", op.ListCalls)
 					private.Post("/calls/{callId}/monitor", op.MonitorCall)
+					private.Get("/agent/monitoring", op.GetMonitoring)
+					private.Delete("/agent/monitoring", op.EndMonitoring)
 					private.Post("/calls/{callId}/hangup", op.HangupCall)
 				}
 

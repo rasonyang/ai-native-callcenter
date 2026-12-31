@@ -25,7 +25,7 @@ type monitoringCalls struct {
 	err             error
 }
 
-func (c *monitoringCalls) Monitor(_ context.Context, callID, agentID uuid.UUID, extension, mode string) error {
+func (c *monitoringCalls) Monitor(_ context.Context, callID, agentID, _ uuid.UUID, extension, mode string) error {
 	c.callID, c.agentID, c.extension, c.mode = callID, agentID, extension, mode
 	return c.err
 }

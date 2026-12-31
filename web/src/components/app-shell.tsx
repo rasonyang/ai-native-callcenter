@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
 
 /**
  * Application shell: 220px sidebar, 48px topbar carrying the breadcrumb and,
- * for an agent, their softphone controls.
+ * for an agent, their softphone controls, or for a supervisor what they monitor.
  */
 export function AppShell({
   user,
@@ -30,7 +30,7 @@ export function AppShell({
   user: Identity
   streamStatus: StreamStatus
   pathname: string
-  /** The agent's call controls, shown inline in the topbar. */
+  /** The agent's call controls, or the call a supervisor monitors, inline in the topbar. */
   softphone?: ReactNode
   /**
    * Whether this account's phone is reachable, shown as a dot on the avatar.
@@ -91,7 +91,7 @@ export function AppShell({
           <Breadcrumb pathname={pathname} role={user.role} />
           {softphone}
           <div className="ml-auto flex shrink-0 items-center gap-2">
-            {/* With the softphone bar beside it the header is short of room
+            {/* With the softphone slot filled the header is short of room
                 below xl, so these two drop their text and keep their icon. */}
             <StreamIndicator status={streamStatus} isCollapsible={Boolean(softphone)} />
             <LanguageSwitch isCollapsible={Boolean(softphone)} />

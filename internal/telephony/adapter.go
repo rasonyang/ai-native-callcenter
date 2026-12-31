@@ -699,6 +699,15 @@ func (a *Adapter) StopRecording(channelID, path string) error {
 // around a conversation, not a party to it.
 const ObserverVar = "aicc_observer"
 
+// The identities on both ends of a monitoring leg: the supervisor whose phone
+// it is, the agent it listens to, and the agent's leg. A process that did not
+// place the leg reads them back (Coordinator.adoptObserver).
+const (
+	observerAgentVar   = "aicc_observer_agent_id"
+	observedAgentVar   = "aicc_observed_agent_id"
+	observedChannelVar = "aicc_observed_channel_id"
+)
+
 // Eavesdrop lets a supervisor listen to, whisper into, or join a call. No
 // conference module is involved, which matters because this build does not
 // have one.
@@ -714,7 +723,7 @@ const ObserverVar = "aicc_observer"
 // The leg is stamped ObserverVar so it is never adopted as a party, and never
 // aicc_call_id, which would make it one. The X-AICC-* headers ride the INVITE
 // for the supervisor's phone to show what the call is.
-func (a *Adapter) Eavesdrop(supervisorPartyID uuid.UUID, supervisorExtension, targetChannelID, mode string, callID uuid.UUID, agentExtension string) (string, error) {
+func (a *Adapter) Eavesdrop(supervisorPartyID, supervisorID uuid.UUID, supervisorExtension, targetChannelID, mode string, callID, agentID uuid.UUID, agentExtension string) (string, error) {
 	vars := map[string]string{
 		"origination_uuid":             supervisorPartyID.String(),
 		"sip_auto_answer":              "true",
@@ -725,6 +734,9 @@ func (a *Adapter) Eavesdrop(supervisorPartyID uuid.UUID, supervisorExtension, ta
 		"sip_h_X-AICC-Session-Type":    mode,
 		"sip_h_X-AICC-Call-Id":         callID.String(),
 		ObserverVar:                    mode,
+		observerAgentVar:               supervisorID.String(),
+		observedAgentVar:               agentID.String(),
+		observedChannelVar:             targetChannelID,
 	}
 	switch mode {
 	case "WHISPER":

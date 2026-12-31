@@ -242,6 +242,50 @@
     "callIdCopyFailed": "通话 ID 未复制：请按 Ctrl+C（⌘C）",
     "copyCallId": "复制通话 ID"
   },
+  "monitoring": {
+    "connecting": "正在接通你的话机",
+    "up": {
+      "LISTEN": "监听中",
+      "WHISPER": "耳语中",
+      "BARGE": "强插中"
+    },
+    "hears": {
+      "LISTEN": "没有人能听到你",
+      "WHISPER": "只有{{name}}能听到你，客户听不到",
+      "BARGE": "{{name}}和客户都能听到你"
+    },
+    "stop": {
+      "LISTEN": "停止监听",
+      "WHISPER": "停止耳语",
+      "BARGE": "停止强插"
+    },
+    "changing": {
+      "LISTEN": "正在切换到监听",
+      "WHISPER": "正在切换到耳语",
+      "BARGE": "正在切换到强插"
+    },
+    "failed": {
+      "LISTEN": "监听没有开始",
+      "WHISPER": "耳语没有开始",
+      "BARGE": "强插没有开始"
+    },
+    "interrupted": {
+      "LISTEN": "监听已中断",
+      "WHISPER": "耳语已中断",
+      "BARGE": "强插已中断"
+    },
+    "cause": {
+      "USER_BUSY": "你的话机正忙",
+      "CALL_REJECTED": "你的话机拒绝了呼叫",
+      "NO_ANSWER": "你的话机没有接听",
+      "USER_NOT_REGISTERED": "你的话机未注册",
+      "NOT_SENT": "电话系统没有响应",
+      "LEFT": "你的话机已离开通话",
+      "UNKNOWN": "无法接通你的话机"
+    },
+    "dismiss": "知道了",
+    "leaveError": "未能停止。"
+  },
   "supervisor": {
     "status": "状态",
     "timeInState": "状态时长",
@@ -255,11 +299,6 @@
       "LISTEN": "监听——静默旁听",
       "WHISPER": "耳语——仅坐席可听见",
       "BARGE": "强插——加入通话",
-      "LISTENHint": "你的话机会自动接听，可听到 {{name}} 通话的双方；任何人都听不到你。",
-      "WHISPERHint": "你的话机会自动接听；{{name}} 能听到你，客户听不到。",
-      "BARGEHint": "你的话机会自动接听，{{name}} 和客户都能听到你。",
-      "yourPhoneHint": "将呼叫你自己的话机。切换到其他模式会自动结束当前这条，无需先挂断。",
-      "start": "开始",
       "noPhone": "你的账号未绑定话机，无法监听、耳语或强插。可请管理员为你分配。",
       "phoneUnregistered": "你的话机未注册，注册之前无法监听、耳语或强插。"
     },

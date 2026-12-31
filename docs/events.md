@@ -178,6 +178,9 @@ widen it; `?types=` can only narrow it.
   `CALLBACK_CREATED`, `CALLBACK_UPDATED`.
 - **Supervision only:** `BOT_SESSION_STARTED` and `CAMPAIGN_UPDATED` are
   delivered only to identities holding `calls:read:all` or `calls:read:queue`.
+- **What a supervisor monitors is theirs alone.** `AGENT_MONITORING_CHANGED`
+  reaches the supervisor its `agentId` names and `calls:read:all`: never the
+  agent being monitored, and never another supervisor of the same queue.
 - **`calls:read:all`** (granted to administrator logins, and available on a key)
   receives every event of every call, queue, agent and campaign.
 
@@ -187,8 +190,8 @@ widen it; `?types=` can only narrow it.
 for an agent) covers the queues that identity staffs, every agent staffing one
 of them, and that identity itself. Its stream carries:
 
-- the `AGENT_*`, `DEVICE_*` and `QUEUE_AGENT_OFFERED` events of those agents,
-  and `QUEUE_JOINED`, `QUEUE_LEFT` and `QUEUE_COUNT` of those queues;
+- the `AGENT_*`, `DEVICE_*` and `QUEUE_AGENT_OFFERED` events of those agents
+  (but `AGENT_MONITORING_CHANGED` only of that identity itself), and `QUEUE_JOINED`, `QUEUE_LEFT` and `QUEUE_COUNT` of those queues;
 - every `PARTY_*` and `CALL_*` event of a call from the moment one of those
   queues or agents is involved in it, the customer's leg included, until the
   call ends: also after it has moved on to another team. The events of the call
@@ -275,6 +278,7 @@ refetch over REST before relying on further events. Typical refetches:
 | Every live call the identity sees (`calls:read:queue` or `calls:read:all`) | `GET /calls` |
 | The agent's presence and phone | `GET /agent/presence` |
 | After-call record | `GET /agent/wrap-up` |
+| What a supervisor monitors (`calls:monitor`) | `GET /agent/monitoring` |
 | Agent roster (`agent:manage`) | `GET /agents` |
 | Callbacks | `GET /callbacks` |
 | A campaign | `GET /campaigns/{campaignId}` (`campaigns:read`) |
@@ -324,6 +328,7 @@ sends, may gain keys, and should be read defensively.
 | `AGENT_NOT_READY` | `SseAgentPresencePayload` | The agent became not ready; `reason` says why. |
 | `AGENT_AVAILABILITY` | `SseAgentPresencePayload` | The agent's availability changed without a sign-in or ready change. |
 | `AGENT_WRAP_UP_DRAFTED` | `SseWrapUpDraftPayload` | The AI drafted the agent's after-call record; sent once, only to that agent. |
+| `AGENT_MONITORING_CHANGED` | `SseMonitoringPayload` | What the supervisor named by `agentId` monitors now: the call, the monitored agent, the mode, and whether their phone is connecting, up or failed. The event has no payload when they monitor nothing any more. |
 | `DEVICE_REGISTERED` | `SseAgentPresencePayload` | The agent's phone registered with the switch. |
 | `DEVICE_UNREGISTERED` | `SseAgentPresencePayload` | The agent's phone no longer holds a registration. |
 | `DEVICE_REACHABLE` | `SseAgentPresencePayload` | The registered phone answers the switch's keepalive. |

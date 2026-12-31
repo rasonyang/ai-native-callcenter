@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
 import { CDRS_KEY, type Disposition } from './ledger'
@@ -10,6 +10,7 @@ import {
   type CallSnapshot,
   type CurrentWrapUp,
   type MonitorRequest,
+  type Monitoring,
   type NotReadyReason,
   type WrapUpRequest,
 } from './api'
@@ -122,16 +123,85 @@ export function useRoster(enabled: boolean) {
   })
 }
 
+const MONITOR_KEY = ['calls', 'monitor'] as const
+
+/** The presses that a later Stop took back. One still waiting is not sent. */
+const withdrawn = new WeakSet<object>()
+
 /**
  * Listen to, whisper into or join an agent's call. The phone it rings is the
  * supervisor's own, resolved by the server — there is nothing to ask and
  * nothing to remember. A second call ends the leg the first one raised, which
  * is how a mode is changed.
+ *
+ * The request counts as pending until the state it began has been read: the
+ * 202 is back within the span of a double click, and the event may not be.
+ * Requests go out one after the other, so that the last press is the one that
+ * holds.
  */
 export function useMonitorCall() {
+  const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ callId, ...body }: { callId: string } & MonitorRequest) =>
-      callApi.monitor(callId, body),
+    mutationKey: MONITOR_KEY,
+    scope: { id: 'monitor' },
+    mutationFn: async (press: { callId: string } & MonitorRequest) => {
+      if (withdrawn.has(press)) return
+      const { callId, ...body } = press
+      await callApi.monitor(callId, body)
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: MONITORING_KEY }),
+  })
+}
+
+export const MONITORING_KEY = ['agent', 'monitoring'] as const
+
+/** How often a leg shown as up or connecting is asked about, which has the
+ *  server check it on the switch: a lost hangup sends no event. So is one the
+ *  switch did not confirm, which may have come up after all. */
+const MONITORING_POLL_MS = 30_000
+
+/** What this account monitors, or null. Its events update it in place. */
+export function useMonitoring(enabled: boolean) {
+  return useQuery({
+    queryKey: MONITORING_KEY,
+    enabled,
+    retry: false,
+    refetchInterval: ({ state }) =>
+      state.data && (state.data.state !== 'FAILED' || state.data.cause === 'NOT_SENT')
+        ? MONITORING_POLL_MS
+        : false,
+    queryFn: async () => (await callApi.monitoring()) ?? null,
+  })
+}
+
+/**
+ * What this account asked for last while that request is out, otherwise what is
+ * connecting or up. Read from the caches at the press and not from the last
+ * render, which two clicks in a row can both be ahead of.
+ */
+export function latestMonitoring(queryClient: QueryClient) {
+  const asked = queryClient
+    .getMutationCache()
+    .findAll({ mutationKey: MONITOR_KEY, status: 'pending' })
+    .map((press) => press.state.variables as { callId: string } & MonitorRequest)
+    .filter((press) => !withdrawn.has(press))
+    .at(-1)
+  if (asked) return asked
+  const monitoring = queryClient.getQueryData<Monitoring | null>(MONITORING_KEY)
+  return monitoring?.state === 'FAILED' ? undefined : monitoring
+}
+
+/** Takes this account off the call it monitors, and back every press before it. */
+export function useLeaveMonitoring() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    onMutate: () => {
+      for (const press of queryClient.getMutationCache().findAll({ mutationKey: MONITOR_KEY, status: 'pending' })) {
+        withdrawn.add(press.state.variables as object)
+      }
+    },
+    mutationFn: callApi.leaveMonitoring,
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: MONITORING_KEY }),
   })
 }
 

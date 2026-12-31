@@ -59,6 +59,9 @@ const (
 	// record. Agent-scoped: it reaches the agent whose record it is, and
 	// nobody else on the call.
 	TypeAgentWrapUpDrafted Type = "AGENT_WRAP_UP_DRAFTED"
+	// TypeAgentMonitoringChanged says what the supervisor named by agentId is
+	// monitoring now. It is theirs alone (Scope.IsPrivate).
+	TypeAgentMonitoringChanged Type = "AGENT_MONITORING_CHANGED"
 	// A phone lives on two independent axes and each transition has a name of
 	// its own. REGISTERED/UNREGISTERED say whether a SIP registration exists;
 	// REACHABLE/UNREACHABLE say whether the registered phone still answers the
@@ -147,6 +150,9 @@ type Scope struct {
 	// callback appearing on every screen, a system notice. Stated rather than
 	// inferred from an empty scope.
 	IsBroadcast bool
+	// IsPrivate keeps the event from whoever supervises the agents in AgentIDs:
+	// two supervisors who staff one queue cover each other.
+	IsPrivate bool
 	// Involved says whose call the event belongs to, for a subscriber that
 	// supervises some agents and queues. It admits nobody else: an agent on
 	// the call is told of their own legs through AgentIDs, and never of

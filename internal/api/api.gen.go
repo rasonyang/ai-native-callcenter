@@ -871,6 +871,27 @@ func (e MonitorMode) Valid() bool {
 	}
 }
 
+// Defines values for MonitoringState.
+const (
+	MonitoringStateCONNECTING MonitoringState = "CONNECTING"
+	MonitoringStateFAILED     MonitoringState = "FAILED"
+	MonitoringStateUP         MonitoringState = "UP"
+)
+
+// Valid indicates whether the value is a known member of the MonitoringState enum.
+func (e MonitoringState) Valid() bool {
+	switch e {
+	case MonitoringStateCONNECTING:
+		return true
+	case MonitoringStateFAILED:
+		return true
+	case MonitoringStateUP:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NotReadyReason.
 const (
 	NotReadyReasonAFTERCALLWORK NotReadyReason = "AFTER_CALL_WORK"
@@ -1146,6 +1167,7 @@ const (
 	SSEEventTypeAGENTAVAILABILITY      SSEEventType = "AGENT_AVAILABILITY"
 	SSEEventTypeAGENTLOGGEDIN          SSEEventType = "AGENT_LOGGED_IN"
 	SSEEventTypeAGENTLOGGEDOUT         SSEEventType = "AGENT_LOGGED_OUT"
+	SSEEventTypeAGENTMONITORINGCHANGED SSEEventType = "AGENT_MONITORING_CHANGED"
 	SSEEventTypeAGENTNOTREADY          SSEEventType = "AGENT_NOT_READY"
 	SSEEventTypeAGENTREADY             SSEEventType = "AGENT_READY"
 	SSEEventTypeAGENTWRAPUPDRAFTED     SSEEventType = "AGENT_WRAP_UP_DRAFTED"
@@ -1187,6 +1209,8 @@ func (e SSEEventType) Valid() bool {
 	case SSEEventTypeAGENTLOGGEDIN:
 		return true
 	case SSEEventTypeAGENTLOGGEDOUT:
+		return true
+	case SSEEventTypeAGENTMONITORINGCHANGED:
 		return true
 	case SSEEventTypeAGENTNOTREADY:
 		return true
@@ -2920,6 +2944,37 @@ type MonitorRequest struct {
 	Mode MonitorMode `json:"mode"`
 }
 
+// Monitoring One supervisor's monitoring of one agent's call. A supervisor has at most one. It is private to them: only they, and subjects holding calls:read:all, are told of it.
+type Monitoring struct {
+	// AgentExtensionNumber The extension of the monitored agent's leg.
+	AgentExtensionNumber string `json:"agentExtensionNumber"`
+
+	// AgentID The agent being monitored.
+	AgentID openapi_types.UUID `json:"agentId"`
+	CallID  openapi_types.UUID `json:"callId"`
+
+	// Cause With FAILED only: the switch's hangup cause (USER_BUSY, CALL_REJECTED, NO_ANSWER, USER_NOT_REGISTERED, NORMAL_CLEARING, ...), CHANNEL_VANISHED when the leg was found gone and no cause is known, or NOT_SENT when the switch did not confirm the command.
+	Cause *string `json:"cause,omitempty"`
+
+	// EnteredAt When state was entered; while UP, when the supervisor's phone was connected in this mode.
+	EnteredAt time.Time `json:"enteredAt"`
+
+	// IsInterrupted With FAILED: the leg had been up and ended while the agent's call went on. False when it never came up.
+	IsInterrupted bool `json:"isInterrupted"`
+
+	// IsModeChange The leg replaced one of another mode on the same agent's call.
+	IsModeChange bool `json:"isModeChange"`
+
+	// Mode LISTEN: the supervisor hears both sides and is heard by nobody. WHISPER: the agent also hears the supervisor. BARGE: both parties hear the supervisor.
+	Mode MonitorMode `json:"mode"`
+
+	// State CONNECTING: the supervisor's phone is being raised, and may be asked more than once. UP: the phone is connected and the mode is in effect. FAILED: the phone did not connect, or its leg ended while the agent's call went on.
+	State MonitoringState `json:"state"`
+}
+
+// MonitoringState CONNECTING: the supervisor's phone is being raised, and may be asked more than once. UP: the phone is connected and the mode is in effect. FAILED: the phone did not connect, or its leg ended while the agent's call went on.
+type MonitoringState string
+
 // NotReadyReason Why an agent is NOT_READY. LOGIN, AFTER_CALL_WORK, SYSTEM, SUPERVISOR and DEVICE_LOST are set by the platform, never chosen by the agent. DEVICE_LOST means the phone's registration expired or was flushed while the agent was READY.
 type NotReadyReason string
 
@@ -3361,7 +3416,7 @@ type SIPSessionInfo struct {
 // Speaker Who said a line. CUSTOMER is the person who called, whichever leg carries them; BOT is the AI; HUMAN_AGENT is a logged-in agent answering after a transfer.
 type Speaker string
 
-// SSEAgentPresencePayload Payload of the AGENT_* and DEVICE_* events, except AGENT_WRAP_UP_DRAFTED: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching.
+// SSEAgentPresencePayload Payload of the AGENT_* and DEVICE_* events, except AGENT_WRAP_UP_DRAFTED and AGENT_MONITORING_CHANGED: this agent's presence as it now stands, carrying what a roster row shows so a supervisor's list updates without refetching.
 type SSEAgentPresencePayload struct {
 	// Availability The single word that answers: could this agent take a call, and if not, why.
 	Availability Availability `json:"availability"`
@@ -3454,6 +3509,12 @@ type SSEEvent struct {
 
 // SSEEventType Every event name on the stream. PARTY_* are leg-scoped, CALL_* call-scoped, CAMPAIGN_* describe an outbound campaign (supervision only). SYSTEM_* describe the server itself. DEVICE_* report a phone on two independent axes and name one transition each: REGISTERED/UNREGISTERED say whether a SIP registration exists, REACHABLE/UNREACHABLE whether the registered phone still answers the switch's OPTIONS ping. A registered phone that stops answering is the agent-side failure that matters most — it looks exactly like a working one — so it has a name of its own rather than borrowing UNREGISTERED.
 type SSEEventType string
+
+// SSEMonitoringPayload Payload of AGENT_MONITORING_CHANGED: the monitoring state of the supervisor named by the envelope's agentId, as it now stands. Sent when that state changes and not otherwise, only to that supervisor (and to subjects holding calls:read:all): the monitored agent and other supervisors never receive it. After a SYSTEM_RESET read GET /agent/monitoring.
+type SSEMonitoringPayload struct {
+	// Monitoring Absent when the supervisor no longer monitors anything: the event then has no payload.
+	Monitoring *Monitoring `json:"monitoring,omitempty"`
+}
 
 // SSEQueueCountPayload Payload of QUEUE_COUNT: how many callers are waiting in the queue named on the envelope's queueId, published whenever that number moves.
 type SSEQueueCountPayload struct {
@@ -4395,6 +4456,12 @@ type ServerInterface interface {
 	// AgentLogout Sign out of the phone
 	// (POST /agent/logout)
 	AgentLogout(w http.ResponseWriter, r *http.Request)
+	// EndMonitoring Stop monitoring
+	// (DELETE /agent/monitoring)
+	EndMonitoring(w http.ResponseWriter, r *http.Request)
+	// GetMonitoring The call the caller is monitoring
+	// (GET /agent/monitoring)
+	GetMonitoring(w http.ResponseWriter, r *http.Request)
 	// AgentNotReady Go not-ready
 	// (POST /agent/not-ready)
 	AgentNotReady(w http.ResponseWriter, r *http.Request)
@@ -4764,6 +4831,18 @@ func (_ Unimplemented) AgentLogin(w http.ResponseWriter, r *http.Request) {
 // AgentLogout Sign out of the phone
 // (POST /agent/logout)
 func (_ Unimplemented) AgentLogout(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// EndMonitoring Stop monitoring
+// (DELETE /agent/monitoring)
+func (_ Unimplemented) EndMonitoring(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetMonitoring The call the caller is monitoring
+// (GET /agent/monitoring)
+func (_ Unimplemented) GetMonitoring(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5503,6 +5582,34 @@ func (siw *ServerInterfaceWrapper) AgentLogout(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.AgentLogout(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// EndMonitoring operation middleware
+func (siw *ServerInterfaceWrapper) EndMonitoring(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.EndMonitoring(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetMonitoring operation middleware
+func (siw *ServerInterfaceWrapper) GetMonitoring(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetMonitoring(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9563,6 +9670,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/agent/logout", wrapper.AgentLogout)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/agent/monitoring", wrapper.EndMonitoring)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/agent/monitoring", wrapper.GetMonitoring)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/agent/not-ready", wrapper.AgentNotReady)

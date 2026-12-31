@@ -498,8 +498,9 @@ func (d dumped) event(name string, at time.Time, extra map[string]string) *esl.E
 // bridge times included), so a call that outlived a restart keeps its true
 // timings, and is announced for the first time rather than again. Channels that
 // carry no aicc_call_id and no pointer to a call of ours belong to somebody else
-// and are not touched; neither are supervisors' monitoring legs or scripted-test
-// scaffolding.
+// and are not touched; neither is scripted-test scaffolding. A supervisor's
+// monitoring leg joins no call; the supervisor is shown it again
+// (adoptObserver).
 //
 // An error means the listing could not be had at all. Individual channels
 // that cannot be read are logged and returned as IsUnread.
@@ -649,8 +650,14 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		_ = c.checkMute(ctx, d.get("Unique-ID")) // logged there
 	}
 
+	for _, d := range all {
+		if d.variable(ObserverVar) != "" {
+			c.adoptObserver(ctx, d)
+		}
+	}
 	if isComplete {
 		c.closeVanished(ctx, listed, snapshotStart)
+		c.closeVanishedObservers(ctx, listed, snapshotStart)
 	} else {
 		log.Warn("channel listing was incomplete; no vanished channel is closed on its evidence")
 	}
