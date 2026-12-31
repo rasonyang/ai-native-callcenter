@@ -342,6 +342,13 @@ func (r *Runtime) SpokenSlotValue(name, arguments string) (slot, value string, o
 	return tool.Slot, value, true
 }
 
+// RecordSlotValue records a slot tool's value and nothing else: no move follows
+// it. It is for a value that was refused and that the caller will not be asked
+// about (#198).
+func (r *Runtime) RecordSlotValue(name, arguments string) string {
+	return r.recordSlot(r.engine.Spec().Tools[name], parseArguments(arguments)).asToolOutput()
+}
+
 // RefuseAsContradicted is the answer to a slot tool whose value is not the one
 // the caller's transcript shows (#198): a refusal as a conversation, ok=0, with
 // the phase's instruction as the way on; nothing is recorded. It does not name

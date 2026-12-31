@@ -4,8 +4,12 @@ package aicall
 
 import (
 	"log/slog"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/obs"
@@ -27,20 +31,33 @@ import (
 //
 // The evidence is not the last utterance alone: after a read-back that is "对".
 // The lines are read from the utterance the call answers backwards
-// (judgeValue), and the first that settles it does:
+// (judgeValue), and the first that settles it does. What the caller said after
+// one bot turn is one reply to it, however turn detection split it ("嗯" and
+// "不对。"), and a bot turn counts for the clauses the caller heard:
 //
 //   - a caller line with a value of the same sort: it agrees, contradicts or
-//     leaves the value unverified (flow.CompareSpokenValue);
+//     leaves the value unverified (flow.CompareSpokenValue). After a plain yes
+//     to the recorded value it does not contradict ("对，买iPhone 15。"): the
+//     number may be of something else;
 //   - a yes ("对", "yes") to a bot line that said such a value: the caller
 //     confirmed that one, whatever was transcribed before. A bot line with
 //     another value contradicts only when no caller line has the recorded one,
 //     because a price the bot mentioned is no read-back;
-//   - "不对" to a bot line that said the recorded value contradicts it;
+//   - "不对" to a bot line that said the recorded value contradicts it, and so
+//     does a bare "no" when that value is what the bot asked about;
 //   - a yes to anything else, or a line about another sort of value ("下个月"
 //     for a budget), says nothing: the one before it is read.
 //
 // Any other line may be the value misheard, so nothing before it can contradict
 // the value; it can still agree with it.
+//
+// A refused value is not lost when the call moves on before the caller has
+// spoken again (keepRefused): it is recorded, flagged, ahead of the tool that
+// moves the call.
+//
+// Two limits. Keypresses are not evidence, so a value corrected on the keypad
+// can be asked about once. And a code is compared as one number: pieces of it
+// ("6001" of 10086001) contradict it.
 //
 // It runs after the guards that judge whether the tool may act at all (hangup,
 // cut, interest): one of those refuses first, and spends nothing here. The final
@@ -60,6 +77,16 @@ type valueGuard struct {
 	asked map[string]bool
 	// said are the bot's turns with words, in order.
 	said []saidTurn
+	// cuts is how much of a turn the caller cut they had heard, from 0 to 1.
+	cuts map[int]float64
+	// refused are the values refused since the caller last spoke.
+	refused []refusedValue
+}
+
+// refusedValue is a slot tool call whose value was refused.
+type refusedValue struct {
+	slot  string
+	event Event
 }
 
 // onBotSaid keeps a final line of the bot's for the yes that may follow it.
@@ -71,18 +98,73 @@ func (g *valueGuard) onBotSaid(turn int, text string) {
 	g.said = append(g.said, saidTurn{turn: turn, text: text})
 }
 
-// lineBefore is what the bot last said before an utterance and after the one
-// before it, empty for nothing.
-func (g *valueGuard) lineBefore(afterTurn, previousAfterTurn int) string {
+// onBargeIn notes how much of a turn the caller heard before they cut it. Its
+// text may be final only later.
+func (g *valueGuard) onBargeIn(cut Event) {
+	if total := cut.Played + cut.Unplayed; cut.Unplayed > 0 && total > 0 {
+		if g.cuts == nil {
+			g.cuts = map[int]float64{}
+		}
+		g.cuts[cut.Turn] = max(0, float64(cut.Played)/float64(total))
+	}
+}
+
+// answered is the bot turn an utterance answers, the latest up to afterTurn of
+// which the caller heard anything, and the words of it they heard.
+func (g *valueGuard) answered(afterTurn int) (turn int, heard string) {
 	for i := len(g.said) - 1; i >= 0; i-- {
-		if turn := g.said[i].turn; turn <= afterTurn {
-			if turn <= previousAfterTurn {
-				break
-			}
-			return g.said[i].text
+		if g.said[i].turn > afterTurn {
+			continue
+		}
+		heard = g.said[i].text
+		if share, isCut := g.cuts[g.said[i].turn]; isCut {
+			heard = heardClauses(heard, share)
+		}
+		if heard != "" {
+			return g.said[i].turn, heard
 		}
 	}
-	return ""
+	return 0, ""
+}
+
+// heardClauses are the whole clauses in the first share of a text. A number
+// heard in part is another number, so a clause cut short does not count; the
+// question a read-back ends on ("对吗", "right") is a clause of its own.
+func heardClauses(text string, share float64) string {
+	runes := []rune(text)
+	end := 0
+	for i := 1; i <= int(share*float64(len(runes))); i++ {
+		isMark := strings.ContainsRune(clauseMarks, runes[i-1]) &&
+			(i == len(runes) || !unicode.IsDigit(runes[i]))
+		if isMark || i < len(runes) && readBackQuestion.MatchString(string(runes[i:])) {
+			end = i
+		}
+	}
+	return string(runes[:end])
+}
+
+const clauseMarks = ",，、.。!！?？;；…"
+
+// readBackQuestion is what a read-back ends on after the value.
+var readBackQuestion = regexp.MustCompile(
+	`(?i)^[\s,，]*(?:对吗|对吧|对不对|是吗|是吧|是不是|没错吧|(?:is that |that's |am i )?(?:right|correct))\s*[?？.。]*\s*$`)
+
+// asksAbout reports whether a bot line ends on a question about the value, and
+// not on another one after it ("5000, got it. Anything else?").
+func asksAbout(value, text string) bool {
+	for i := range text {
+		if readBackQuestion.MatchString(text[i:]) {
+			text = text[:i]
+			break
+		}
+	}
+	text = strings.TrimRight(text, clauseMarks+" ")
+	for i, r := range text {
+		if next := i + utf8.RuneLen(r); strings.ContainsRune(clauseMarks, r) && !unicode.IsDigit(rune(text[next])) {
+			return asksAbout(value, text[next:])
+		}
+	}
+	return flow.CompareSpokenValue(value, text) == flow.SpokenAgrees
 }
 
 // judgeSlotValue judges a tool call that is about to run. refusal is the answer
@@ -118,6 +200,7 @@ func (o *Orchestrator) judgeSlotValue(event Event, g *valueGuard, session *Sessi
 			g.asked = map[string]bool{}
 		}
 		g.asked[slot] = true
+		g.refused = append(g.refused, refusedValue{slot: slot, event: event})
 		refusal = runtime.RefuseAsContradicted(event.ToolName)
 	}
 	log.Info("a slot value was compared with the caller's words", "tool", event.ToolName, "slot", slot,
@@ -126,30 +209,66 @@ func (o *Orchestrator) judgeSlotValue(event Event, g *valueGuard, session *Sessi
 	return refusal, isContradicted
 }
 
+// keepRefused records the values refused since the caller last spoke, flagged,
+// before a tool that can move the call runs: the caller will not be asked, and
+// the tool may read the slots. A value of the same slot that runs now replaces
+// the refused one.
+func (o *Orchestrator) keepRefused(event Event, g *valueGuard, runtime *flow.Runtime,
+	recorder *callRecorder, log *slog.Logger) {
+
+	slot, _, _ := runtime.SpokenSlotValue(event.ToolName, event.ToolArgs)
+	g.refused = slices.DeleteFunc(g.refused, func(v refusedValue) bool {
+		return v.slot == slot || v.event.answered != event.answered
+	})
+	if !runtime.CanMoveOnTool(event.ToolName) {
+		return
+	}
+	for _, v := range g.refused {
+		recorder.contradictedResult(v.event.ToolName, runtime.RecordSlotValue(v.event.ToolName, v.event.ToolArgs), "")
+		log.Info("a refused slot value was recorded, because the call may move on before the caller is asked",
+			"tool", v.event.ToolName, "slot", v.slot, "movedBy", event.ToolName, "verdict", obs.SlotValueFlagged)
+		obs.RecordSlotValue(obs.SlotValueFlagged, o.cfg.Profile.Name)
+	}
+	g.refused = nil
+}
+
 // judgeValue compares a value with the caller's lines, the latest first, and
 // with what the bot had said before each (see the top of this file).
 func (g *valueGuard) judgeValue(language, value string, lines []callerLine) flow.SpokenVerdict {
 	for i, line := range lines {
+		turn, asked := g.answered(line.afterTurn)
+		readBack := flow.CompareSpokenValue(value, asked)
+		earlier := lines[i+1:]
+		reply := line.text
+		for _, before := range earlier {
+			if t, _ := g.answered(before.afterTurn); t != turn {
+				break
+			}
+			reply = before.text + "。" + reply
+		}
+		answer, own := readAnswer(language, reply), readAnswer(language, line.text)
+
 		if verdict := flow.CompareSpokenValue(value, line.text); verdict != flow.SpokenNothing {
+			if verdict == flow.SpokenContradicts && answer == answerPlainYes && readBack == flow.SpokenAgrees {
+				return flow.SpokenUnverified
+			}
 			return verdict
 		}
-		previousAfterTurn := 0
-		if i+1 < len(lines) {
-			previousAfterTurn = lines[i+1].afterTurn
-		}
-		readBack := flow.CompareSpokenValue(value, g.lineBefore(line.afterTurn, previousAfterTurn))
-		earlier := lines[i+1:]
-		switch isYes := startsWith(confirmations, language, line.text); {
-		case startsWith(denials, language, line.text) && readBack == flow.SpokenAgrees:
+		isYes := answer == answerYes || answer == answerPlainYes
+		switch {
+		case readBack == flow.SpokenAgrees && (answer == answerDenial || answer == answerNo && asksAbout(value, asked)):
 			return flow.SpokenContradicts
-		case isYes && readBack == flow.SpokenAgrees:
+		case readBack == flow.SpokenAgrees && answer == answerNo:
+			return flow.SpokenUnverified
+		case readBack == flow.SpokenAgrees && isYes:
 			return flow.SpokenAgrees
-		case isYes && readBack == flow.SpokenContradicts:
+		case readBack == flow.SpokenContradicts && isYes:
 			if isSaidIn(value, earlier) {
 				return flow.SpokenAgrees
 			}
 			return flow.SpokenContradicts
-		case isYes && readBack == flow.SpokenNothing, flow.HasSpokenValue(line.text):
+		case (own == answerYes || own == answerPlainYes) && (readBack == flow.SpokenNothing || !isYes),
+			flow.HasSpokenValue(line.text):
 			continue
 		}
 		if isSaidIn(value, earlier) {
@@ -170,9 +289,23 @@ func isSaidIn(value string, lines []callerLine) bool {
 	return false
 }
 
-// confirmations and denials are what a caller answers a read-back with, per
-// language and in compact form (compactAck), beside the acknowledgements. A
-// bare "no" is not a denial: it also declines "anything else?" after a value.
+// callerAnswer is what a reply says to a question answered with yes or no.
+type callerAnswer int
+
+const (
+	answerNone callerAnswer = iota
+	// answerYes is made only of words that are also said before a no: "嗯", "uh".
+	answerYes
+	answerPlainYes
+	// answerNo is a bare "no", which also declines "anything else?".
+	answerNo
+	// answerDenial says that something is wrong.
+	answerDenial
+)
+
+// The words of the answers, per language and in compact form (compactAck);
+// confirmations are beside the acknowledgements. A denial begins with one of
+// denials; leadIns come before any answer and decide none.
 var (
 	confirmations = map[string][]string{
 		"zh": append([]string{"对的", "对啊", "是啊", "没错", "没问题", "确认", "正确", "就是", "就这样"},
@@ -181,17 +314,62 @@ var (
 			acknowledgements["en"]...),
 	}
 	denials = map[string][]string{
-		"zh": {"不对", "错了", "不是这个"},
-		"en": {"wrong", "thatswrong", "thatsnotright", "notright"},
+		"zh": {"不对", "错了", "不是这个", "说错了", "听错了", "你说错了", "你听错了", "您听错了"},
+		"en": {"wrong", "thatswrong", "thatsnotright", "thatsnotcorrect", "thatsincorrect", "notright", "incorrect"},
+	}
+	noes = map[string][]string{
+		"zh": {"不", "不是", "不是的"},
+		"en": {"no", "nope", "nah"},
+	}
+	leadIns = map[string][]string{
+		"zh": {"嗯", "哦", "噢", "啊", "呃", "额", "诶", "哎"},
+		"en": {"uh", "oh", "um", "er", "mm", "hm", "hmm", "well"},
 	}
 )
 
-// startsWith reports whether the first clause of a caller line is made only of
-// the phrases of the call's language, and the line asks nothing.
-func startsWith(phrases map[string][]string, language, text string) bool {
-	segments := ackSegments(text)
-	return len(segments) > 0 && !strings.ContainsAny(text, "?？") &&
-		isPhraseRun(phrases[flow.Lang(language)], segments[0], ackRunMaxPhrases)
+// readAnswer reads the clauses a reply begins with, up to the first that is no
+// answer. A denial among them decides, then a no, then a yes; a reply that asks
+// something answers nothing.
+func readAnswer(language, text string) callerAnswer {
+	if strings.ContainsAny(text, "?？") {
+		return answerNone
+	}
+	lang := flow.Lang(language)
+	answer := answerNone
+	for _, segment := range ackSegments(text) {
+		words := trimWords(leadIns[lang], segment)
+		switch {
+		case hasAnyPrefix(denials[lang], words), hasAnyPrefix(denials[lang], trimWords(noes[lang], words)):
+			return answerDenial
+		case slices.Contains(noes[lang], words):
+			answer = answerNo
+		case words == "":
+			if isPhraseRun(confirmations[lang], segment, ackRunMaxPhrases) {
+				answer = max(answer, answerYes)
+			}
+		case isPhraseRun(confirmations[lang], words, ackRunMaxPhrases),
+			isPhraseRun(confirmations[lang], segment, ackRunMaxPhrases):
+			answer = max(answer, answerPlainYes)
+		default:
+			return answer
+		}
+	}
+	return answer
+}
+
+// trimWords takes the words of a list off the front of a segment.
+func trimWords(list []string, segment string) string {
+	for {
+		i := slices.IndexFunc(list, func(word string) bool { return strings.HasPrefix(segment, word) })
+		if i < 0 {
+			return segment
+		}
+		segment = segment[len(list[i]):]
+	}
+}
+
+func hasAnyPrefix(list []string, segment string) bool {
+	return slices.ContainsFunc(list, func(word string) bool { return strings.HasPrefix(segment, word) })
 }
 
 // contradictedResult is toolResult for a value that was recorded while the

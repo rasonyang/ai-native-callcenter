@@ -959,9 +959,12 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// words as a wait line is: not a claim of the model's, nor
 					// its goodbye (#797, phase_line.go).
 					isFlowLine := event.isPhaseLine && o.isFlowLineWords(event, &actions.phaseLine, log)
+					if !event.IsAside && !event.isUnheard {
+						// The flow's own line too: the caller answers it as any.
+						guard.value.onBotSaid(event.Turn, event.Text)
+					}
 					if !event.IsAside && !event.isUnheard && !isFlowLine {
 						found := claims.onBotSaid(event.Turn, event.Text)
-						guard.value.onBotSaid(event.Turn, event.Text)
 						reportClaims(event.Turn, found)
 						actions.onBotSaid(event.Turn, event.Text)
 						// A goodbye whose transcript landed after its turn
@@ -1125,6 +1128,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				bargedTurn = event.Turn
 				actions.onBargeIn(event)
 				claims.onBargeIn(event.Turn)
+				guard.value.onBargeIn(event)
 				fw.due = nil
 				guard.onCallerActed()
 
@@ -1398,6 +1402,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		if isContradicted {
 			record = recorder.contradictedResult
 		}
+		o.keepRefused(event, &guard.value, runtime, recorder, log)
 		didDispatch = true
 		output, moved = o.dispatch(ctx, event, batch, session, runtime, actions, log)
 	}

@@ -15,6 +15,9 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/flow"
+	"github.com/rasonyang/ai-native-callcenter/internal/media"
+	"github.com/rasonyang/ai-native-callcenter/internal/provider"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -268,6 +271,156 @@ func TestTheReadBackIsEvidence(t *testing.T) {
 	}
 }
 
+// How a caller says no or yes to a read-back. replies are utterances after one
+// bot turn, as turn detection splits them.
+func TestTheReplyToAReadBack(t *testing.T) {
+	const zhAsk, enAsk = "五千，对吗？", "So 5000, right?"
+	for _, tc := range []struct {
+		lang, asked, value, verdict string
+		replies                     []string
+	}{
+		// A denial behind a lead-in word, or behind a yes.
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"嗯，不对。"}},
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"啊，不对。"}},
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"嗯不对。"}},
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"哦，好的，不对。"}},
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"你听错了。"}},
+		{"en", enAsk, "5000", "ASKED_AGAIN", []string{"Uh, no."}},
+		{"en", enAsk, "5000", "ASKED_AGAIN", []string{"No, that's wrong."}},
+		{"en", enAsk, "5000", "ASKED_AGAIN", []string{"No."}},
+		// Split in two.
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"嗯", "不对。"}},
+		{"zh", zhAsk, "四千", "AGREED", []string{"嗯", "不对。", "四千。"}},
+		{"zh", zhAsk, "五千", "AGREED", []string{"嗯", "对。"}},
+		// "no" answers the question the bot ended on, and that is not the value.
+		{"en", "5000, got it. Anything else?", "5000", "UNVERIFIED", []string{"No."}},
+		{"en", "5000, anything else?", "5000", "UNVERIFIED", []string{"No."}},
+		{"zh", "五千，还有别的要求吗？", "五千", "UNVERIFIED", []string{"不。"}},
+		// A yes with a number that is not the value.
+		{"zh", zhAsk, "五千", "UNVERIFIED", []string{"对，买iPhone 15。"}},
+		{"en", enAsk, "5000", "UNVERIFIED", []string{"Yes, for the iPhone 15."}},
+		{"zh", zhAsk, "五千", "UNVERIFIED", []string{"对。", "买iPhone 15。"}},
+		// A lead-in word alone is no yes over another value.
+		{"zh", zhAsk, "五千", "ASKED_AGAIN", []string{"嗯，六千。"}},
+		{"zh", zhAsk, "四千", "ASKED_AGAIN", []string{"对，买iPhone 15。"}},
+	} {
+		t.Run(tc.asked+strings.Join(tc.replies, "|")+tc.value, func(t *testing.T) {
+			r := newValueRig(t, leadRigOptions{lang: tc.lang})
+			r.says("u0", "按摩。")
+			r.asks(tc.asked)
+			for i, reply := range tc.replies {
+				r.says(fmt.Sprintf("r%d", i), reply)
+			}
+			r.records(t, "record_budget", tc.value)
+			r.assertVerdicts(t, tc.verdict)
+		})
+	}
+}
+
+// Only what the caller heard of a read-back can be confirmed.
+func TestACutReadBackIsEvidenceForWhatWasHeard(t *testing.T) {
+	const read = "好的，您的预算是五千，对吗？"
+	frames := func(n int) time.Duration { return time.Duration(n) * 20 * time.Millisecond }
+	for _, tc := range []struct {
+		name             string
+		played, unplayed time.Duration
+		verdict          string
+	}{
+		{"cut before the value", frames(41), frames(209), "ASKED_AGAIN"},
+		{"cut inside the value's clause", frames(140), frames(110), "ASKED_AGAIN"},
+		{"cut after it", frames(200), frames(50), "AGREED"},
+		{"not known how much", -1, frames(250), "ASKED_AGAIN"},
+		{"cut on its last word", frames(230), frames(20), "AGREED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var g valueGuard
+			g.onBotSaid(1, "预算多少？")
+			g.onBargeIn(Event{Type: EventTypeBargeIn, Turn: 2, Played: tc.played, Unplayed: tc.unplayed})
+			g.onBotSaid(2, read)
+			got := g.judgeValue("zh", "五千", []callerLine{{text: "嗯，好。", afterTurn: 2}, {text: "大概四千。", afterTurn: 1}})
+			want := map[string]flow.SpokenVerdict{"ASKED_AGAIN": flow.SpokenContradicts, "AGREED": flow.SpokenAgrees}[tc.verdict]
+			if got != want {
+				t.Errorf("verdict = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// The same over a call: the session reports the cut, and drive hands it on.
+func TestABargeInReachesTheValueGuard(t *testing.T) {
+	r := newValueRig(t, leadRigOptions{})
+	r.says("u1", "大概四千。")
+	r.leg.manual()
+	r.started()
+	r.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(250 * 2 * media.RateProviderOut / 50)})
+	r.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: "好的，您的预算是五千，对吗？", IsFinal: true})
+	r.ended()
+	r.leg.awaitQueued(t, 248)
+	r.leg.play(41)
+	r.says("u2", "嗯，好。")
+	assertAsked(t, r.records(t, "record_budget", "五千"))
+	r.assertVerdicts(t, "ASKED_AGAIN")
+}
+
+// A refused value would be lost when the call moves on before the caller can
+// be asked: it is recorded and flagged, before the tool that moves it reads it.
+func TestARefusedValueIsKeptWhenTheCallMovesOn(t *testing.T) {
+	submits := strings.NewReplacer(
+		`"on": "TOOL_RESULT", "tool": "hangup", "target": "bye"}`,
+		`"on": "TOOL_RESULT", "tool": "hangup", "target": "bye"}, {"on": "TOOL_RESULT", "tool": "record_interest", "target": "bye"}`,
+	).Replace(valueGuardFlow(""))
+	t.Run("in the same response", func(t *testing.T) {
+		r := newValueRig(t, leadRigOptions{flow: submits})
+		r.says("u1", "五千。")
+		r.started()
+		r.calls("record_budget", "四千")
+		r.calls("record_interest", "high")
+		r.ended()
+		assertAsked(t, r.answer(t))
+		assertRecorded(t, r.answer(t))
+		r.assertVerdicts(t, "ASKED_AGAIN")
+		waitFor(t, "the results in the transcript", func() bool { return len(r.flagged(t)) == 3 })
+		if got := r.flagged(t); !slices.Equal(got, []bool{false, true, false}) {
+			t.Errorf("flags = %v, want the kept value's only", got)
+		}
+		r.assertSlot(t, "budget", "四千")
+	})
+	t.Run("in the next, before the caller spoke", func(t *testing.T) {
+		setTurnReaders.Do(func() {
+			otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(turnReader)))
+		})
+		r := newValueRig(t, leadRigOptions{flow: submits})
+		r.says("u1", "五千。")
+		assertAsked(t, r.records(t, "record_budget", "四千"))
+		before := slotValueCounts(t)
+		assertRecorded(t, r.records(t, "record_interest", "high"))
+		r.assertVerdicts(t, "ASKED_AGAIN")
+		if key := "FLAGGED/" + r.o.cfg.Profile.Name; slotValueCounts(t)[key]-before[key] != 1 {
+			t.Error("the kept value was not counted as flagged")
+		}
+		r.assertSlot(t, "budget", "四千")
+	})
+	t.Run("not once the value was corrected", func(t *testing.T) {
+		r := newValueRig(t, leadRigOptions{flow: submits})
+		r.says("u1", "五千。")
+		assertAsked(t, r.records(t, "record_budget", "四千"))
+		assertRecorded(t, r.records(t, "record_budget", "五千"))
+		assertRecorded(t, r.records(t, "record_interest", "high"))
+		r.assertVerdicts(t, "ASKED_AGAIN", "AGREED")
+		r.assertSlot(t, "budget", "五千")
+	})
+	t.Run("not once the caller was asked", func(t *testing.T) {
+		r := newValueRig(t, leadRigOptions{flow: submits})
+		r.says("u1", "五千。")
+		assertAsked(t, r.records(t, "record_budget", "四千"))
+		r.asks("四千，对吗？")
+		r.says("u2", "算了，不说了。")
+		assertRecorded(t, r.records(t, "record_interest", "high"))
+		r.assertVerdicts(t, "ASKED_AGAIN")
+		r.assertSlot(t, "budget", nil)
+	})
+}
+
 func TestAFinalThatNeverComesRefusesNothing(t *testing.T) {
 	r := newValueRig(t, leadRigOptions{})
 	r.callerSpoke("u1")
@@ -398,4 +551,17 @@ func slotValueCounts(t *testing.T) map[string]int64 {
 		}
 	}
 	return counts
+}
+
+// An utterance known only from the request for its answer still answers the
+// bot turn before it.
+func TestAnUtteranceKnownFromItsAnswerHasItsBotTurn(t *testing.T) {
+	r := newValueRig(t, leadRigOptions{})
+	r.asks("五千，对吗？")
+	waitFor(t, "the bot's turn", func() bool { return r.session.currentTurn() == 1 })
+	r.session.noteCallerAnswerAsked("late")
+	lines := r.session.callerLinesUpTo(r.session.ct.byID("late"))
+	if len(lines) != 1 || lines[0].afterTurn != 1 {
+		t.Errorf("lines = %+v, want one after turn 1", lines)
+	}
 }

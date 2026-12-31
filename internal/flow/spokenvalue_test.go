@@ -119,6 +119,19 @@ func TestCompareSpokenValue(t *testing.T) {
 		{"四千", "五千，四千", agrees},
 		{"六千", "五千，四千", unverified},
 
+		// A spoken decimal is one number, with a unit after it.
+		{"35000", "三点五万", agrees},
+		{"3.5万", "三点五万", agrees},
+		{"5万", "三点五万", contradicts},
+		{"15000", "一点五万吧", agrees},
+		{"125000", "十二点五万", agrees},
+		{"32500", "3点25万", agrees},
+		{"4500", "four point five thousand", agrees},
+		{"4250", "four point two five thousand", agrees},
+		{"5000", "four point five thousand", contradicts},
+		{"5000", "下午三点，五千块", agrees},
+		{"5000", "下午三点五十分", nothing},
+
 		// Dates.
 		{"十四号", "四号", contradicts},
 		{"14号", "十四号吧", agrees},
@@ -128,6 +141,13 @@ func TestCompareSpokenValue(t *testing.T) {
 		{"the 21st", "the twenty first", agrees},
 		{"October 14", "the fourth", contradicts},
 		{"10月14号", "十四号", agrees},
+		{"October 14", "Maybe the 14th", agrees},
+		{"October 14", "Feb 14", contradicts},
+		{"February 14", "Feb. 14", agrees},
+		{"May 14", "may 14th", agrees},
+		{"12月14号", "十二月十五", contradicts},
+		{"12月15号", "十二月十五", agrees},
+		{"5000", "十二月五千", agrees},
 		{"last week", "next week", contradicts},
 		{"下周", "上个星期", contradicts},
 		{"下个月", "下个月吧", agrees},
@@ -143,6 +163,9 @@ func TestCompareSpokenValue(t *testing.T) {
 		{"三个月内", "三个月", agrees},
 		{"10月14号", "这周五", unverified},
 		{"一周", "一周五天", agrees},
+		{"1.5年", "一年半", agrees},
+		{"一年", "一年半", contradicts},
+		{"三个月", "三个月半", contradicts},
 
 		// Two sorts in one line are each their own.
 		{"五千", "五千，下个月买", agrees},

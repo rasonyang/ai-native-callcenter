@@ -342,6 +342,7 @@ func (s *Session) noteCallerStopped(itemID string) {
 // caller's turn for the utterance was asked for (AnswerCallerTurn). Speech the
 // session never saw start is an utterance of its own.
 func (s *Session) noteCallerAnswerAsked(itemID string) {
+	afterTurn := s.currentTurn()
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
 	t := s.ct.byID(itemID)
@@ -350,7 +351,7 @@ func (s *Session) noteCallerAnswerAsked(itemID string) {
 	}
 	if t == nil {
 		s.ct.seq++
-		t = &callerTurn{seq: s.ct.seq, itemID: itemID, done: make(chan struct{})}
+		t = &callerTurn{seq: s.ct.seq, itemID: itemID, afterTurn: afterTurn, done: make(chan struct{})}
 		s.ct.add(t)
 	}
 	t.isStopped, t.isAnswerAsked = true, true

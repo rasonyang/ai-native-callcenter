@@ -170,6 +170,9 @@ func ofKind(facts []spokenFact, kind spokenKind) []spokenFact {
 
 var (
 	spokenThousands = regexp.MustCompile(`(\d)[,，](\d{3})`)
+	// zhDecimal is a decimal said aloud, with the unit that tells it from a
+	// time of day: "三点五万", and not "三点五十".
+	zhDecimal = regexp.MustCompile(`([零一二两三四五六七八九十\d]+)点([零一二三四五六七八九\d]+)( ?[万亿])`)
 	// spokenQuestionForms contain a correction's words and are none.
 	spokenQuestionForms = strings.NewReplacer("对不对", "，", "是不是", "，", "没错", "，", "不好意思", "，")
 
@@ -192,7 +195,8 @@ var (
 
 	spokenUnitSuffix = regexp.MustCompile(`^\s*(?:(号|日)|(个月|months?\b)|(月)|(天|days?\b)|(个?(?:星期|周|礼拜)|weeks?\b)|(年|years?\b))`)
 	enDaySuffix      = regexp.MustCompile(`^(?:st|nd|rd|th)\b`)
-	enMonthBefore    = regexp.MustCompile(`\b(jan|febr|mar|apr|may|june?|july?|aug|sept?|octo?|nov|dec)[a-z]*\.? (?:the )?$`)
+	enMonthBefore    = regexp.MustCompile(`\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)` +
+		`(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\.? (?:the )?$`)
 	// spokenNoCount follows a number that counts nothing here: a time of day,
 	// or 十分.
 	spokenNoCount = regexp.MustCompile(`^\s*(?:点|分|o'?clock|[ap]\.?m\b)`)
@@ -205,8 +209,8 @@ var (
 		"mon": 1, "tues": 2, "wednes": 3, "thurs": 4, "fri": 5, "satur": 6, "sun": 7}
 	spokenPeriods = map[string]float64{"上上": -2, "上": -1, "这": 0, "本": 0, "下": 1, "下下": 2,
 		"last": -1, "this": 0, "next": 1}
-	spokenMonthNames = map[string]float64{"jan": 1, "febr": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "june": 6,
-		"jul": 7, "july": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "octo": 10, "nov": 11, "dec": 12}
+	spokenMonthNames = map[string]float64{"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+		"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
 )
 
 // maxNumberWords is more words than any number a caller says is made of: it
@@ -228,6 +232,7 @@ func readSpoken(text string) spokenText {
 	// Twice: one pass takes every other comma of 1,234,567.
 	s = spokenThousands.ReplaceAllString(spokenThousands.ReplaceAllString(s, "$1$2"), "$1$2")
 	s = spokenQuestionForms.Replace(s)
+	s = zhDecimal.ReplaceAllStringFunc(s, writeDecimal)
 
 	var out spokenText
 	s = out.readCalendar(s)
@@ -242,6 +247,27 @@ func readSpoken(text string) spokenText {
 	})
 	slices.SortStableFunc(out.facts, func(a, b spokenFact) int { return a.start - b.start })
 	return out
+}
+
+// writeDecimal writes a zhDecimal in figures: "三点五万" is "3.5万". One whose
+// whole part is no numeral stays as it is.
+func writeDecimal(said string) string {
+	m := zhDecimal.FindStringSubmatch(said)
+	whole, err := strconv.Atoi(m[1])
+	if err != nil {
+		f, end, isUnclear := readZHNumber(m[1], 0)
+		if end != len(m[1]) || isUnclear || f.lo != f.hi {
+			return said
+		}
+		whole = int(f.lo)
+	}
+	fraction := strings.Map(func(r rune) rune {
+		if zhDigits[r] != 0 {
+			return '0' + rune(max(zhDigits[r], 0))
+		}
+		return r
+	}, m[2])
+	return strconv.Itoa(whole) + "." + fraction + m[3]
 }
 
 // readCalendar takes the weekdays and the weeks and months counted from this
@@ -311,10 +337,18 @@ func (t *spokenText) readNumbers(s string) {
 				}
 			}
 			f.end = end + m[1]
+			// "一年半", "三个月半".
+			if half := "半"; m[2] < 0 && m[6] < 0 && strings.HasPrefix(s[f.end:], half) {
+				f.lo, f.hi, f.end = f.lo+0.5, f.hi+0.5, f.end+len(half)
+			}
 			i = f.end
 		} else if m := enDaySuffix.FindStringIndex(s[end:]); m != nil {
 			f.kind, f.end = spokenDay, end+m[1]
 			i = f.end
+		} else if n := len(t.facts); n > 0 && t.facts[n-1].kind == spokenMonth && t.facts[n-1].end == start &&
+			f.scale == 1 && f.hi <= 31 && !strings.HasPrefix(s[end:], "个") {
+			// "十二月十五", with no 号.
+			f.kind = spokenDay
 		}
 		if m := enMonthBefore.FindStringSubmatch(before(s, start)); m != nil && f.scale == 1 && f.hi <= 31 {
 			f.kind = spokenDay
@@ -636,6 +670,12 @@ loop:
 		case w == "hundred" && hasGroup && group > 0 && group < 100:
 			group *= 100
 			scale = max(scale, 100)
+		case w == "point" && hasGroup && group == math.Trunc(group) && n+1 < len(words) && isENDigit(words[n+1].text):
+			// "four point two five thousand".
+			for place := 0.1; n+1 < len(words) && isENDigit(words[n+1].text); place /= 10 {
+				n++
+				group += enUnits[words[n].text] * place
+			}
 		case enScales[w] != 0 && hasGroup && enScales[w] < last:
 			total += group * enScales[w]
 			last = enScales[w]
@@ -663,6 +703,11 @@ loop:
 		return f, words[n].end, true
 	}
 	return spokenFact{lo: total + group, hi: total + group, scale: scale}, words[n-1].end, false
+}
+
+func isENDigit(w string) bool {
+	_, ok := enUnits[w]
+	return ok
 }
 
 func isUnderHundred(w string) bool {
