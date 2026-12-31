@@ -170,6 +170,16 @@ func TestTheRowSaysWhatBecameOfTheOpening(t *testing.T) {
 			r.saysMore(t)
 			r.leg.play(30)
 		}, campaign.BotOpeningSpokenOver},
+		{"cut by a greeting, asked for twice and heard", func(t *testing.T, r tailRig) {
+			r.greetedOver(t)
+			r.askedForTwice(t)
+			r.leg.play(heldOpeningFrames)
+		}, campaign.BotOpeningHeard},
+		{"cut by a greeting, asked for twice, and left during it", func(t *testing.T, r tailRig) {
+			r.greetedOver(t)
+			r.askedForTwice(t)
+			r.leg.play(60)
+		}, campaign.BotOpeningLeftDuring},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newTailRig(t, provider.Profile{})
@@ -188,6 +198,16 @@ func (r tailRig) greetedOver(t *testing.T) {
 	r.cutWith(t, "u1", "喂？")
 	waitFor(t, "the opening to be said again", func() bool { return len(r.model.spokenLines()) >= 1 })
 	r.ended()
+}
+
+// askedForTwice has the replay's turn, the third, make a tool call and say
+// nothing, so the provider asks for the line once more and the fourth says it.
+func (r tailRig) askedForTwice(t *testing.T) {
+	t.Helper()
+	r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true})
+	r.send(provider.Event{Type: provider.EventTypeToolCall, ToolCallID: "c3", ToolName: "no_such_tool", ToolArgs: "{}"})
+	r.send(provider.Event{Type: provider.EventTypeResponseDone, IsLineAskedAgain: true})
+	r.tellingAs(t, 4, provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true, IsLineAskedAgain: true})
 }
 
 // What is not an opening heard or unheard: a flow without one, a call whose

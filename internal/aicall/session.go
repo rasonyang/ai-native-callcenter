@@ -2424,7 +2424,8 @@ func (s *Session) endInterruptedTurn() bool {
 // turn just before it once more, because that turn called a tool and said
 // nothing (provider.Event.IsLineAskedAgain). If that turn was the aside, so is
 // this one: it is the wait line the caller is about to hear, and counted as a
-// reply it would be judged as a claim no tool backs ("let me check").
+// reply it would be judged as a claim no tool backs ("let me check"). The same
+// goes for the opening's replay: the turn that says it is the opening (#1180).
 func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	s.mu.Lock()
 	if s.isOpeningTurnLocked(s.turnSeq) {
@@ -2457,8 +2458,11 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	// decides whether this one's words can be judged.
 	s.beginToolTalkLocked()
 	s.turnAnswers = s.answeredCallerTurnLocked()
-	if s.isReplayOwed && isSpokenLine {
+	switch {
+	case s.isReplayOwed && isSpokenLine:
 		s.isReplayOwed = false
+		s.replayTurn = s.turnSeq
+	case isSpokenLine && isLineAskedAgain && s.replayTurn != 0 && s.replayTurn == s.turnSeq-1:
 		s.replayTurn = s.turnSeq
 	}
 	switch {
