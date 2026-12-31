@@ -139,7 +139,10 @@ func (m *uplinkMeter) record(change func(*SessionStat)) {
 
 // noteSessionUpdate reads the audio formats the application declared, from a
 // session.update: "audio/pcmu", "audio/pcma" or "audio/pcm" in the GA
-// dialect, the last with its rate (the vendors' 24 kHz when it names none).
+// dialect, the last with its rate (the vendors' 24 kHz when it names none);
+// "pcm" or "pcm16" for linear in the flat dialect, which names no rate, so its
+// output is always that 24 kHz. An update that declares no format, such as one
+// with instructions alone, changes none.
 func (m *uplinkMeter) noteSessionUpdate(data []byte) {
 	var update struct {
 		Session struct {
@@ -156,13 +159,15 @@ func (m *uplinkMeter) noteSessionUpdate(data []byte) {
 					} `json:"format"`
 				} `json:"output"`
 			} `json:"audio"`
-			InputAudioFormat string `json:"input_audio_format"`
+			InputAudioFormat  string `json:"input_audio_format"`
+			OutputAudioFormat string `json:"output_audio_format"`
 		} `json:"session"`
 	}
 	if json.Unmarshal(data, &update) != nil {
 		return
 	}
-	if out := update.Session.Audio.Output.Format; out.Type == "audio/pcm" {
+	out, flat := update.Session.Audio.Output.Format, update.Session.OutputAudioFormat
+	if out.Type == "audio/pcm" || flat == "pcm" || flat == "pcm16" {
 		m.mu.Lock()
 		m.outRate = cmp.Or(out.Rate, media.RateProviderOut)
 		m.mu.Unlock()
