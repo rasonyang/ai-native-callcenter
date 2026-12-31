@@ -134,11 +134,11 @@
           "一口气说出完整单号(只说4位数字也算完整),就直接调用 repair_status", "没拼满4位数字,就只用几个字请对方接着报", "拼满4位数字后,先逐位复述一遍"]}},
         {"repeat": 12, "exchange": "零", "expect": {"phase": "welcome"}},
         {"call": "repair_status", "args": {"rma": "RMA1001"}, "expect": {"phase": "repair_report", "result": {"found": "1"},
-          "instructionContains": ["分几次报的,先把数字拼满4位", "拼满后逐位复述"]}},
+          "instructionContains": ["不要猜剩下的数字,也不要调用 repair_status;拼满后逐位复述,问对不对,对方说“对”之后才调用 repair_status", "拼满后逐位复述"]}},
         {"repeat": 12, "exchange": "零", "expect": {"phase": "repair_report"}},
         {"call": "repair_status", "args": {"rma": "RMA1002"}, "expect": {"phase": "repair_report_multi",
           "slots": {"repair_status.foundOrders": "RMA1001, RMA1002"},
-          "instructionContains": ["分几次报的,先把数字拼满4位", "拼满后逐位复述"]}},
+          "instructionContains": ["不要猜剩下的数字,也不要调用 repair_status;拼满后逐位复述,问对不对,对方说“对”之后才调用 repair_status", "拼满后逐位复述"]}},
         {"repeat": 12, "exchange": "零", "expect": {"phase": "repair_report_multi"}}
       ],
       "expect": {"path": ["welcome", "repair_report", "repair_report_multi"], "toolsRun": ["repair_status", "repair_status"]}
@@ -153,9 +153,9 @@
           "With fewer than 4 digits, only ask for the rest in a few words", "read it back character by character and ask whether it is right"]}},
         {"repeat": 12, "exchange": "zero", "expect": {"phase": "welcome"}},
         {"call": "repair_status", "args": {"rma": "RMA1001"}, "expect": {"phase": "repair_report", "result": {"found": "1"},
-          "instructionContains": ["one given in pieces is joined first", "looked up once the caller confirms it"]}},
+          "instructionContains": ["without guessing the remaining digits or calling repair_status; once it has its 4 digits, read it back character by character, ask whether it is right, and call repair_status only after the caller says yes", "more letters or digits instead of a yes do not confirm it"]}},
         {"call": "repair_status", "args": {"rma": "RMA1002"}, "expect": {"phase": "repair_report_multi",
-          "instructionContains": ["one given in pieces is joined first", "looked up once the caller confirms it"]}}
+          "instructionContains": ["without guessing the remaining digits or calling repair_status; once it has its 4 digits, read it back character by character, ask whether it is right, and call repair_status only after the caller says yes", "more letters or digits instead of a yes do not confirm it"]}}
       ],
       "expect": {"path": ["welcome", "repair_report", "repair_report_multi"]}
     },
