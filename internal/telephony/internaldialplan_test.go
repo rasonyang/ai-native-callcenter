@@ -192,7 +192,34 @@ func TestAnInternalCallHasOneCallIDOnBothLegsAcrossARestart(t *testing.T) {
 			c := NewCoordinator(registry, nil, &presenceCalls{}, nullPublisher{})
 			ctx := t.Context()
 			c.Handle(ctx, raw("CHANNEL_CREATE", callerChan, "inbound", merged(headers, channelVars(created))))
-			c.Handle(ctx, raw("CHANNEL_CREATE", calleeChan, "outbound", callee))
+			// The switch names the leg a dialplan's bridge raised this one for.
+			c.Handle(ctx, raw("CHANNEL_CREATE", calleeChan, "outbound",
+				merged(callee, map[string]string{"Other-Leg-Unique-ID": callerChan})))
+			// Already while it rings: one call, and the agent being rung is not
+			// shown dialling the person calling them.
+			for channelID, want := range map[string]struct {
+				role  PartyRole
+				state PartyState
+			}{
+				callerChan: {RoleOriginator, PartyDialing},
+				calleeChan: {RoleTarget, PartyRinging},
+			} {
+				if got, _ := callTypeOfChannel(t, registry, channelID); got != callID {
+					t.Fatalf("ringing: leg %s is on call %s, want %s", channelID, got, callID)
+				}
+				var role PartyRole
+				var state PartyState
+				if err := registry.Do(callID, func(call *Call) {
+					if p := call.PartyByChannel(channelID); p != nil {
+						role, state = p.Role, p.State
+					}
+				}); err != nil {
+					t.Fatalf("ringing: reading call %s: %v", callID, err)
+				}
+				if role != want.role || state != want.state {
+					t.Errorf("ringing: leg %s is %s %s, want %s %s", channelID, role, state, want.role, want.state)
+				}
+			}
 			c.Handle(ctx, raw("CHANNEL_ANSWER", calleeChan, "outbound", callee))
 			c.Handle(ctx, raw("CHANNEL_ANSWER", callerChan, "inbound", caller))
 			c.Handle(ctx, raw("CHANNEL_BRIDGE", calleeChan, "outbound",
