@@ -758,6 +758,9 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 		if kind, isMarked := session.machineAnswered(); isMarked {
 			recorder.markMachineAnswered(kind)
 		}
+		// What the caller heard is settled too: the leg has stopped, and what
+		// was still queued on it stays unheard (#1180).
+		recorder.markOpening(session.openingAtEnd())
 	}()
 	// assistant is the ending of a call assistant playing the customer (#743,
 	// assistant_ending.go): the rule's hit, and its wait for the floor. As

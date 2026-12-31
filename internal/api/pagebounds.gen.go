@@ -34,8 +34,11 @@ var QueryBoundsByRoute = map[string]map[string]QueryBound{
 		"offset": {Min: 0, Max: 1000000, HasMin: true, HasMax: true},
 	},
 	"GET /campaigns/{campaignId}/attempts": {
-		"limit":  {Min: 0, Max: 1000, HasMin: true, HasMax: true},
-		"offset": {Min: 0, Max: 1000000, HasMin: true, HasMax: true},
+		"limit":      {Min: 0, Max: 1000, HasMin: true, HasMax: true},
+		"offset":     {Min: 0, Max: 1000000, HasMin: true, HasMax: true},
+		"sipStatus":  {Min: 100, Max: 699, HasMin: true, HasMax: true},
+		"talkSecMax": {Min: 0, Max: 0, HasMin: true, HasMax: false},
+		"talkSecMin": {Min: 0, Max: 0, HasMin: true, HasMax: false},
 	},
 	"GET /campaigns/{campaignId}/contacts": {
 		"limit":  {Min: 0, Max: 1000, HasMin: true, HasMax: true},

@@ -3,17 +3,18 @@ import { describe, expect } from 'vitest'
 
 import {
   CAMPAIGN_OUTCOMES, LEAD_INTENTS,
-  type Campaign, type CampaignAttempt, type CampaignContact, type CampaignOutcomeSummary,
+  type Campaign, type CampaignAttempt, type CampaignContact, type CampaignOutcomeSummary, type CampaignReport,
   type CampaignSettings,
 } from '@/lib/campaigns'
 import i18n from '@/lib/i18n'
 import { renderApp, waitForRows } from '@/test/app'
+import { largeReport, oneCallReport, openings, report, TALK_BANDS } from '@/test/campaign-report'
 import { asciiRun, chineseRun, digits, longUrl, maxLengthOf, mixedNote } from '@/test/hostile'
 import { expectLayout, layoutTest, restoreLanguage } from '@/test/layout'
 
 /**
  * One campaign: header, counters, and the contacts, leads, attempts and
- * outcomes tabs, and the widest part of the settings tab's form, its retry
+ * outcomes tabs, the report, and the widest part of the settings tab's form, its retry
  * policy. The name is
  * bounded by the contract; the DID number, the time zone, a contact's number,
  * the lead notes and an attempt's hangup cause are not.
@@ -166,7 +167,7 @@ const ordinarySummary = outcomeSummary((i) => [
 function render(
   data: {
     campaign?: Campaign; contacts?: CampaignContact[]; attempts?: CampaignAttempt[]
-    summary?: CampaignOutcomeSummary
+    summary?: CampaignOutcomeSummary; report?: CampaignReport
     /** Answers the leads export's pages (limit=1000), by offset. */
     exportPage?: (offset: number) => unknown
   } = {},
@@ -191,6 +192,7 @@ function render(
       }
       if (path.startsWith(`/campaigns/${CAMPAIGN_ID}/attempts`)) return { items: attemptRows, total: 120 }
       if (path.split('?')[0] === `/campaigns/${CAMPAIGN_ID}/outcome-summary`) return summaryReply
+      if (path.split('?')[0] === `/campaigns/${CAMPAIGN_ID}/report`) return data.report ?? largeReport(CAMPAIGN_ID)
       if (path === '/campaigns/settings') return SETTINGS
       return undefined
     },
@@ -517,6 +519,51 @@ describe('campaign detail, outcomes tab', () => {
     await drawn()
     await openTab(user, 'campaign.tabs.outcomes')
     await screen.findAllByText(String(2147483647 * CAMPAIGN_OUTCOMES.length))
+    await expectLayout(ctx)
+  })
+})
+
+describe('campaign detail, report tab', () => {
+  layoutTest('campaigns/$campaignId report (30 days, a large campaign)', async (ctx) => {
+    const { user } = render()
+    await drawn()
+    await openTab(user, 'campaign.tabs.report')
+    await screen.findByText('2026-12-02')
+    await expectLayout(ctx)
+  })
+
+  layoutTest('campaigns/$campaignId report (one call)', async (ctx) => {
+    const { user } = render({ report: oneCallReport(CAMPAIGN_ID) })
+    await drawn()
+    await openTab(user, 'campaign.tabs.report')
+    await screen.findByText('2026-12-31')
+    await expectLayout(ctx)
+  })
+
+  // A cause is the switch's token, a free string in the contract; and
+  // each count is far above what one campaign dials in a day.
+  layoutTest('campaigns/$campaignId report (largest counts, unbreakable causes)', async (ctx) => {
+    const most = 999999
+    const mostInADay = 9999
+    const base = report(CAMPAIGN_ID)
+    const { user } = render({
+      report: {
+        ...base,
+        days: base.days.map((day) => ({
+          ...day,
+          attemptsByOutcome: day.attemptsByOutcome.map((row) => ({ ...row, count: mostInADay })),
+          attemptsByLeadIntent: day.attemptsByLeadIntent.map((row) => ({ ...row, count: mostInADay })),
+        })),
+        unanswered: [asciiRun(6000, 7), longUrl(), chineseRun(3000)].map((hangupCause) => (
+          { outcome: 'INVALID_NUMBER' as const, hangupCause, sipStatus: 404, count: most })),
+        answered: CAMPAIGN_OUTCOMES.slice(0, 3).flatMap((outcome) =>
+          TALK_BANDS.map((talkBand) => ({ outcome, talkBand, endedBy: 'PEER' as const, count: most }))),
+        openings: openings(most, most, most, most, most),
+      },
+    })
+    await drawn()
+    await openTab(user, 'campaign.tabs.report')
+    await screen.findByText('2026-12-31')
     await expectLayout(ctx)
   })
 })

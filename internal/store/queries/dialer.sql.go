@@ -106,14 +106,40 @@ WHERE campaign_id = $1
   AND ($3::text = '' OR outcome = $3)
   AND ($4::boolean IS NULL OR is_test_number = $4::boolean)
   AND ($5::text = '' OR number_e164 = $5)
+  AND started_at >= COALESCE($6::timestamptz, '-infinity')
+  AND started_at < COALESCE($7::timestamptz, 'infinity')
+  AND ($8::text = '' OR (lead_intent = $8 AND state = 'FINISHED'))
+  AND ($9::text = '' OR hangup_cause = $9)
+  AND ($10::boolean IS NULL OR (hangup_cause IS NOT NULL) = $10::boolean)
+  AND ($11::int IS NULL OR sip_status = $11::int)
+  AND ($12::boolean IS NULL OR (sip_status IS NOT NULL) = $12::boolean)
+  AND ($13::int IS NULL OR talk_sec >= $13::int)
+  AND ($14::int IS NULL OR talk_sec <= $14::int)
+  AND ($15::text = '' OR ended_by = $15)
+  AND ($16::boolean IS NULL OR (ended_by IS NOT NULL) = $16::boolean)
+  AND ($17::text = '' OR bot_opening = $17)
+  AND ($18::boolean IS NULL OR (bot_opening IS NOT NULL) = $18::boolean)
 `
 
 type CountCampaignAttemptsParams struct {
-	CampaignID   uuid.UUID  `json:"campaignId"`
-	ContactID    *uuid.UUID `json:"contactId"`
-	Outcome      string     `json:"outcome"`
-	IsTestNumber *bool      `json:"isTestNumber"`
-	NumberE164   string     `json:"numberE164"`
+	CampaignID     uuid.UUID          `json:"campaignId"`
+	ContactID      *uuid.UUID         `json:"contactId"`
+	Outcome        string             `json:"outcome"`
+	IsTestNumber   *bool              `json:"isTestNumber"`
+	NumberE164     string             `json:"numberE164"`
+	StartedFrom    pgtype.Timestamptz `json:"startedFrom"`
+	StartedTo      pgtype.Timestamptz `json:"startedTo"`
+	LeadIntent     string             `json:"leadIntent"`
+	HangupCause    string             `json:"hangupCause"`
+	HasHangupCause *bool              `json:"hasHangupCause"`
+	SIPStatus      *int32             `json:"sipStatus"`
+	HasSipStatus   *bool              `json:"hasSipStatus"`
+	TalkSecMin     *int32             `json:"talkSecMin"`
+	TalkSecMax     *int32             `json:"talkSecMax"`
+	EndedBy        string             `json:"endedBy"`
+	HasEndedBy     *bool              `json:"hasEndedBy"`
+	BotOpening     string             `json:"botOpening"`
+	HasBotOpening  *bool              `json:"hasBotOpening"`
 }
 
 func (q *Queries) CountCampaignAttempts(ctx context.Context, arg CountCampaignAttemptsParams) (int64, error) {
@@ -123,6 +149,19 @@ func (q *Queries) CountCampaignAttempts(ctx context.Context, arg CountCampaignAt
 		arg.Outcome,
 		arg.IsTestNumber,
 		arg.NumberE164,
+		arg.StartedFrom,
+		arg.StartedTo,
+		arg.LeadIntent,
+		arg.HangupCause,
+		arg.HasHangupCause,
+		arg.SIPStatus,
+		arg.HasSipStatus,
+		arg.TalkSecMin,
+		arg.TalkSecMax,
+		arg.EndedBy,
+		arg.HasEndedBy,
+		arg.BotOpening,
+		arg.HasBotOpening,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -431,24 +470,50 @@ func (q *Queries) HeldByFrequency(ctx context.Context, arg HeldByFrequencyParams
 }
 
 const listCampaignAttempts = `-- name: ListCampaignAttempts :many
-SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause FROM campaign_attempts
+SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause, ended_by, bot_opening FROM campaign_attempts
 WHERE campaign_id = $1
   AND ($2::uuid IS NULL OR campaign_contact_id = $2::uuid)
   AND ($3::text = '' OR outcome = $3)
   AND ($4::boolean IS NULL OR is_test_number = $4::boolean)
   AND ($5::text = '' OR number_e164 = $5)
+  AND started_at >= COALESCE($6::timestamptz, '-infinity')
+  AND started_at < COALESCE($7::timestamptz, 'infinity')
+  AND ($8::text = '' OR (lead_intent = $8 AND state = 'FINISHED'))
+  AND ($9::text = '' OR hangup_cause = $9)
+  AND ($10::boolean IS NULL OR (hangup_cause IS NOT NULL) = $10::boolean)
+  AND ($11::int IS NULL OR sip_status = $11::int)
+  AND ($12::boolean IS NULL OR (sip_status IS NOT NULL) = $12::boolean)
+  AND ($13::int IS NULL OR talk_sec >= $13::int)
+  AND ($14::int IS NULL OR talk_sec <= $14::int)
+  AND ($15::text = '' OR ended_by = $15)
+  AND ($16::boolean IS NULL OR (ended_by IS NOT NULL) = $16::boolean)
+  AND ($17::text = '' OR bot_opening = $17)
+  AND ($18::boolean IS NULL OR (bot_opening IS NOT NULL) = $18::boolean)
 ORDER BY started_at DESC, id DESC
-LIMIT $7 OFFSET $6
+LIMIT $20 OFFSET $19
 `
 
 type ListCampaignAttemptsParams struct {
-	CampaignID   uuid.UUID  `json:"campaignId"`
-	ContactID    *uuid.UUID `json:"contactId"`
-	Outcome      string     `json:"outcome"`
-	IsTestNumber *bool      `json:"isTestNumber"`
-	NumberE164   string     `json:"numberE164"`
-	PageOffset   int32      `json:"pageOffset"`
-	PageLimit    int32      `json:"pageLimit"`
+	CampaignID     uuid.UUID          `json:"campaignId"`
+	ContactID      *uuid.UUID         `json:"contactId"`
+	Outcome        string             `json:"outcome"`
+	IsTestNumber   *bool              `json:"isTestNumber"`
+	NumberE164     string             `json:"numberE164"`
+	StartedFrom    pgtype.Timestamptz `json:"startedFrom"`
+	StartedTo      pgtype.Timestamptz `json:"startedTo"`
+	LeadIntent     string             `json:"leadIntent"`
+	HangupCause    string             `json:"hangupCause"`
+	HasHangupCause *bool              `json:"hasHangupCause"`
+	SIPStatus      *int32             `json:"sipStatus"`
+	HasSipStatus   *bool              `json:"hasSipStatus"`
+	TalkSecMin     *int32             `json:"talkSecMin"`
+	TalkSecMax     *int32             `json:"talkSecMax"`
+	EndedBy        string             `json:"endedBy"`
+	HasEndedBy     *bool              `json:"hasEndedBy"`
+	BotOpening     string             `json:"botOpening"`
+	HasBotOpening  *bool              `json:"hasBotOpening"`
+	PageOffset     int32              `json:"pageOffset"`
+	PageLimit      int32              `json:"pageLimit"`
 }
 
 // An attempt's number_e164 is its contact's, copied when it is written and
@@ -461,6 +526,19 @@ func (q *Queries) ListCampaignAttempts(ctx context.Context, arg ListCampaignAtte
 		arg.Outcome,
 		arg.IsTestNumber,
 		arg.NumberE164,
+		arg.StartedFrom,
+		arg.StartedTo,
+		arg.LeadIntent,
+		arg.HangupCause,
+		arg.HasHangupCause,
+		arg.SIPStatus,
+		arg.HasSipStatus,
+		arg.TalkSecMin,
+		arg.TalkSecMax,
+		arg.EndedBy,
+		arg.HasEndedBy,
+		arg.BotOpening,
+		arg.HasBotOpening,
 		arg.PageOffset,
 		arg.PageLimit,
 	)
@@ -495,6 +573,8 @@ func (q *Queries) ListCampaignAttempts(ctx context.Context, arg ListCampaignAtte
 			&i.LeadJudgeDeadlineAt,
 			&i.SIPStatus,
 			&i.LeadVerdictCause,
+			&i.EndedBy,
+			&i.BotOpening,
 		); err != nil {
 			return nil, err
 		}
@@ -507,7 +587,7 @@ func (q *Queries) ListCampaignAttempts(ctx context.Context, arg ListCampaignAtte
 }
 
 const listDialingAttempts = `-- name: ListDialingAttempts :many
-SELECT a.id, a.campaign_id, a.campaign_contact_id, a.number_e164, a.call_id, a.leg_id, a.originate_job_id, a.state, a.outcome, a.hangup_cause, a.talk_sec, a.is_touched, a.lead_intent, a.lead_notes, a.started_at, a.finished_at, a.is_test_number, a.declared_lead_intent, a.lead_verdict, a.lead_verdict_reason, a.lead_judge_deadline_at, a.sip_status, a.lead_verdict_cause, c.ring_timeout_sec
+SELECT a.id, a.campaign_id, a.campaign_contact_id, a.number_e164, a.call_id, a.leg_id, a.originate_job_id, a.state, a.outcome, a.hangup_cause, a.talk_sec, a.is_touched, a.lead_intent, a.lead_notes, a.started_at, a.finished_at, a.is_test_number, a.declared_lead_intent, a.lead_verdict, a.lead_verdict_reason, a.lead_judge_deadline_at, a.sip_status, a.lead_verdict_cause, a.ended_by, a.bot_opening, c.ring_timeout_sec
 FROM campaign_attempts a
 JOIN campaigns c ON c.id = a.campaign_id
 WHERE a.state = 'DIALING'
@@ -555,6 +635,8 @@ func (q *Queries) ListDialingAttempts(ctx context.Context, ownerInstanceID *stri
 			&i.CampaignAttempt.LeadJudgeDeadlineAt,
 			&i.CampaignAttempt.SIPStatus,
 			&i.CampaignAttempt.LeadVerdictCause,
+			&i.CampaignAttempt.EndedBy,
+			&i.CampaignAttempt.BotOpening,
 			&i.RingTimeoutSec,
 		); err != nil {
 			return nil, err
@@ -627,7 +709,7 @@ func (q *Queries) ListRunningCampaigns(ctx context.Context, ownerInstanceID *str
 }
 
 const listSweepAttempts = `-- name: ListSweepAttempts :many
-SELECT a.id, a.campaign_id, a.campaign_contact_id, a.number_e164, a.call_id, a.leg_id, a.originate_job_id, a.state, a.outcome, a.hangup_cause, a.talk_sec, a.is_touched, a.lead_intent, a.lead_notes, a.started_at, a.finished_at, a.is_test_number, a.declared_lead_intent, a.lead_verdict, a.lead_verdict_reason, a.lead_judge_deadline_at, a.sip_status, a.lead_verdict_cause, c.ring_timeout_sec
+SELECT a.id, a.campaign_id, a.campaign_contact_id, a.number_e164, a.call_id, a.leg_id, a.originate_job_id, a.state, a.outcome, a.hangup_cause, a.talk_sec, a.is_touched, a.lead_intent, a.lead_notes, a.started_at, a.finished_at, a.is_test_number, a.declared_lead_intent, a.lead_verdict, a.lead_verdict_reason, a.lead_judge_deadline_at, a.sip_status, a.lead_verdict_cause, a.ended_by, a.bot_opening, c.ring_timeout_sec
 FROM campaign_attempts a
 JOIN campaigns c ON c.id = a.campaign_id
 WHERE a.state = 'DIALING'
@@ -678,6 +760,8 @@ func (q *Queries) ListSweepAttempts(ctx context.Context, ownerInstanceID *string
 			&i.CampaignAttempt.LeadJudgeDeadlineAt,
 			&i.CampaignAttempt.SIPStatus,
 			&i.CampaignAttempt.LeadVerdictCause,
+			&i.CampaignAttempt.EndedBy,
+			&i.CampaignAttempt.BotOpening,
 			&i.RingTimeoutSec,
 		); err != nil {
 			return nil, err

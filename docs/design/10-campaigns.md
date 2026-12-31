@@ -112,6 +112,12 @@ A partial unique index `ON campaign_attempts (number_e164) WHERE state = 'DIALIN
 attempt in flight per number, across all campaigns" a database fact, not a scheduler habit. It
 covers "one attempt in flight per contact" too.
 
+Two columns say what a finished call's record says about how it was lost, so that a campaign's
+report (§14) reads this table alone (migration 00063, #1180): `ended_by`, `PEER` or `PLATFORM`,
+from the CDR's `tech.endedBy`, and `bot_opening`, from `userData.botOpening`. NULL is not known.
+The migration filled in `ended_by` from the CDRs that had it, and left `bot_opening` alone: no
+record of an older call says it.
+
 ### 3.4 `dnc_numbers`
 
 Global, not per campaign: `number_e164` (PK), `source` (`MANUAL \| IMPORT \| CONVERSATION`),
@@ -366,7 +372,8 @@ Because the attempt row exists before the originate is sent, every originate has
 `LedgerStore.InsertCDR` enqueues webhooks in the CDR's transaction. In the same transaction, when a
 `campaign_attempts` row has this `call_id`, the finish routine:
 
-1. sets the attempt `FINISHED` with `outcome`, `hangup_cause`, `talk_sec` (§7);
+1. sets the attempt `FINISHED` with `outcome`, `hangup_cause`, `talk_sec` (§7), `sip_status`,
+   `ended_by` and `bot_opening`;
 2. sets the attempt's `is_touched` from the outcome class, and increments the contact's `attempts`
    or `system_failures`;
 3. updates the contact's `last_outcome` and `status`, and sets `next_attempt_at` from the retry
@@ -377,7 +384,14 @@ The attempt therefore never disagrees with the ledger. Endings with no CDR — a
 (§5.3), reconciliation (§8.2) — run the same routine in a transaction of their own.
 
 When a fuller CDR revision replaces one (09-webhooks §2.1), the attempt's outcome fields follow the
-latest revision; the contact is rescheduled only if this is still its latest attempt.
+latest revision; the contact is rescheduled only if this is still its latest attempt. The report's
+two columns follow it too: a revision that changes only one of them is not "nothing changed".
+
+The bot writes the CDR of a call it finished before the switch has reported the hangup, so that row
+cannot say which side ended the call. When the switch reports it, `LedgerStore.MarkCallEndedBy` adds
+`tech.endedBy` to that row and `ended_by` to its attempt, in one transaction, for calls the platform
+placed and no agent dialled. It decides nothing else: outcome, retry and lead stay as they are. A
+row that already names a side keeps it.
 
 ### 5.5 Consuming the originate's job result (`BACKGROUND_JOB`)
 
@@ -1660,6 +1674,21 @@ The shapes are `docs/openapi.json`'s; this is what they mean and why.
 - `GET /campaigns/{campaignId}/outcome-summary` (`campaigns:read`, #476): what the calls came to,
   its own operation so that a page of campaigns pays for no aggregate. Each breakdown lists every value of
   its enum, in order, zero included.
+- `GET /campaigns/{campaignId}/report` (`campaigns:read`, #1180): where the calls of a range of days
+  were lost. Decided by the owner on 2026-12-31:
+  - Finished attempts whose `startedAt` is in [`from`, `to`), the last seven days without them, at
+    most 92 days. A day is cut in the deployment's zone (`AICC_TIME_ZONE`), as in call history and
+    not in the campaign's own `timeZone`; the answer names it, and lists every day of the range.
+    The days are cut in Go (`ReportFilter.DayStarts`) and PostgreSQL only sorts attempts into them:
+    its zone database may lack a name that Go's knows (`US/Pacific` in Debian's `postgres:18`).
+  - Four breakdowns: per day by outcome and by lead intent; not answered, by outcome, hangup cause
+    and SIP status; answered, by outcome, talk band and the side that hung up; `ANSWERED`, by what
+    became of the opening line (02-ai-voice.md §6).
+  - It counts and does not judge: no field says which outcomes are "a person". What is not known is
+    a row without that value, never a guess.
+  - Every count is the `total` of `GET /campaigns/{campaignId}/attempts` with the same filters; that
+    listing gained `from`, `to`, `hangupCause`, `sipStatus`, `talkSecMin`, `talkSecMax`, `endedBy`,
+    `botOpening` and `leadIntent`, with a way to ask for the attempts that have no value.
 
 **CDR, webhooks, SSE:**
 
@@ -1669,6 +1698,10 @@ The shapes are `docs/openapi.json`'s; this is what they mean and why.
 
 **SPA:**
 
+- the Report tab (#1180) shows `ANSWERED` as a person, `MACHINE_ANSWERED` as a machine, and
+  `BOT_FAILED` and `OVERFLOW` as the platform's own failure. It adds up totals; every other number is
+  the server's. It reads the report again once a minute while it is open and does not follow
+  `CAMPAIGN_UPDATED`, which a running campaign can send every second.
 - leads: filtered by intent, a `HIGH` lead linked to its callback (#188). The lead row links to the call page
   (`/admin/cdr/$callId`, ADMIN and SUPERVISOR, `getCDR` on `history:read:queue`) by `lastCallId`, only
   when `lastOutcome` says the call rang (not `DNC_SKIPPED`, `INVALID_NUMBER`, `ORIGINATE_FAILED` or

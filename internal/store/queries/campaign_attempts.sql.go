@@ -195,7 +195,7 @@ const expireLeadJudgement = `-- name: ExpireLeadJudgement :one
 UPDATE campaign_attempts
 SET lead_verdict = 'NOT_JUDGED', lead_verdict_reason = NULL, lead_verdict_cause = 'DEADLINE_PASSED'
 WHERE call_id = $1 AND lead_verdict = 'PENDING' AND lead_judge_deadline_at <= now()
-RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause
+RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause, ended_by, bot_opening
 `
 
 // A judgement whose deadline passed with no verdict: the lead the flow
@@ -227,6 +227,8 @@ func (q *Queries) ExpireLeadJudgement(ctx context.Context, callID uuid.UUID) (Ca
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
 		&i.LeadVerdictCause,
+		&i.EndedBy,
+		&i.BotOpening,
 	)
 	return i, err
 }
@@ -263,7 +265,8 @@ const finishCampaignAttempt = `-- name: FinishCampaignAttempt :exec
 UPDATE campaign_attempts
 SET state = 'FINISHED', outcome = $2, hangup_cause = $3, talk_sec = $4,
     is_touched = $5, finished_at = GREATEST($6::timestamptz, started_at),
-    sip_status = $7::int
+    sip_status = $7::int,
+    ended_by = $8::text, bot_opening = $9::text
 WHERE id = $1
 `
 
@@ -275,10 +278,13 @@ type FinishCampaignAttemptParams struct {
 	IsTouched   bool               `json:"isTouched"`
 	FinishedAt  pgtype.Timestamptz `json:"finishedAt"`
 	SIPStatus   *int32             `json:"sipStatus"`
+	EndedBy     *string            `json:"endedBy"`
+	BotOpening  *string            `json:"botOpening"`
 }
 
 // sip_status is the far end's final SIP status the CDR's tech carried; NULL
-// for none, and for an ending with no CDR.
+// for none, and for an ending with no CDR. ended_by (tech.endedBy) and
+// bot_opening (userData.botOpening) are NULL when the CDR does not say.
 // started_at is the application's clock when the attempt was written and the
 // ending is the switch's stamp, two clocks that may disagree by more than a
 // call refused at once lasts: finished_at is never stored earlier than
@@ -292,12 +298,14 @@ func (q *Queries) FinishCampaignAttempt(ctx context.Context, arg FinishCampaignA
 		arg.IsTouched,
 		arg.FinishedAt,
 		arg.SIPStatus,
+		arg.EndedBy,
+		arg.BotOpening,
 	)
 	return err
 }
 
 const getAttemptByCall = `-- name: GetAttemptByCall :one
-SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause FROM campaign_attempts WHERE call_id = $1
+SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause, ended_by, bot_opening FROM campaign_attempts WHERE call_id = $1
 `
 
 func (q *Queries) GetAttemptByCall(ctx context.Context, callID uuid.UUID) (CampaignAttempt, error) {
@@ -327,6 +335,8 @@ func (q *Queries) GetAttemptByCall(ctx context.Context, callID uuid.UUID) (Campa
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
 		&i.LeadVerdictCause,
+		&i.EndedBy,
+		&i.BotOpening,
 	)
 	return i, err
 }
@@ -366,7 +376,7 @@ INSERT INTO campaign_attempts (id, campaign_id, campaign_contact_id, number_e164
                                call_id, leg_id, started_at, is_test_number)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
         EXISTS (SELECT 1 FROM test_numbers t WHERE t.number_e164 = $4))
-RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause
+RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause, ended_by, bot_opening
 `
 
 type InsertCampaignAttemptParams struct {
@@ -416,12 +426,14 @@ func (q *Queries) InsertCampaignAttempt(ctx context.Context, arg InsertCampaignA
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
 		&i.LeadVerdictCause,
+		&i.EndedBy,
+		&i.BotOpening,
 	)
 	return i, err
 }
 
 const lockAttemptByCall = `-- name: LockAttemptByCall :one
-SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause FROM campaign_attempts WHERE call_id = $1 FOR UPDATE
+SELECT id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause, ended_by, bot_opening FROM campaign_attempts WHERE call_id = $1 FOR UPDATE
 `
 
 // The finish routine's lock. A CDR and a standalone finish for one call
@@ -453,6 +465,8 @@ func (q *Queries) LockAttemptByCall(ctx context.Context, callID uuid.UUID) (Camp
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
 		&i.LeadVerdictCause,
+		&i.EndedBy,
+		&i.BotOpening,
 	)
 	return i, err
 }
@@ -515,7 +529,7 @@ UPDATE campaign_attempts
 SET declared_lead_intent = COALESCE(lead_intent, 'NONE'), lead_verdict = 'PENDING',
     lead_judge_deadline_at = now() + $2::int * interval '1 second'
 WHERE id = $1 AND declared_lead_intent IS NULL
-RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause
+RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause, ended_by, bot_opening
 `
 
 type OweLeadJudgementParams struct {
@@ -554,6 +568,8 @@ func (q *Queries) OweLeadJudgement(ctx context.Context, arg OweLeadJudgementPara
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
 		&i.LeadVerdictCause,
+		&i.EndedBy,
+		&i.BotOpening,
 	)
 	return i, err
 }
@@ -601,6 +617,23 @@ func (q *Queries) PendingLeadJudgements(ctx context.Context, arg PendingLeadJudg
 		return nil, err
 	}
 	return items, nil
+}
+
+const setAttemptEndedBy = `-- name: SetAttemptEndedBy :exec
+UPDATE campaign_attempts SET ended_by = $1::text
+WHERE call_id = $2 AND state = 'FINISHED'
+`
+
+type SetAttemptEndedByParams struct {
+	EndedBy string    `json:"endedBy"`
+	CallID  uuid.UUID `json:"callId"`
+}
+
+// The side that hung up, for an attempt a bot's own CDR finished: the switch
+// says it after that row is written (MarkCallEndedBy).
+func (q *Queries) SetAttemptEndedBy(ctx context.Context, arg SetAttemptEndedByParams) error {
+	_, err := q.db.Exec(ctx, setAttemptEndedBy, arg.EndedBy, arg.CallID)
+	return err
 }
 
 const setAttemptJob = `-- name: SetAttemptJob :execrows
@@ -722,7 +755,7 @@ SET lead_verdict = $2, lead_verdict_reason = $3,
     lead_verdict_cause = $4,
     lead_intent = COALESCE($5, lead_intent)
 WHERE id = $1 AND lead_verdict = 'PENDING' AND lead_judge_deadline_at > now()
-RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause
+RETURNING id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, originate_job_id, state, outcome, hangup_cause, talk_sec, is_touched, lead_intent, lead_notes, started_at, finished_at, is_test_number, declared_lead_intent, lead_verdict, lead_verdict_reason, lead_judge_deadline_at, sip_status, lead_verdict_cause, ended_by, bot_opening
 `
 
 type SettleLeadVerdictParams struct {
@@ -772,6 +805,8 @@ func (q *Queries) SettleLeadVerdict(ctx context.Context, arg SettleLeadVerdictPa
 		&i.LeadJudgeDeadlineAt,
 		&i.SIPStatus,
 		&i.LeadVerdictCause,
+		&i.EndedBy,
+		&i.BotOpening,
 	)
 	return i, err
 }

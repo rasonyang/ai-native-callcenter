@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -35,6 +36,7 @@ type CampaignService interface {
 	ListContacts(ctx context.Context, id uuid.UUID, f campaign.ContactFilter) ([]campaign.Contact, int64, error)
 	ListAttempts(ctx context.Context, id uuid.UUID, f campaign.AttemptFilter) ([]campaign.Attempt, int64, error)
 	OutcomeSummary(ctx context.Context, id uuid.UUID, isTestNumber *bool) (campaign.OutcomeSummary, error)
+	Report(ctx context.Context, id uuid.UUID, f campaign.ReportFilter) (campaign.Report, error)
 	Settings() campaign.Settings
 	ReadyDIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
 }
@@ -239,12 +241,25 @@ func (s *Server) ListCampaignContacts(w http.ResponseWriter, r *http.Request,
 func (s *Server) ListCampaignAttempts(w http.ResponseWriter, r *http.Request,
 	campaignID openapi_types.UUID, params api.ListCampaignAttemptsParams) {
 	items, total, err := s.campaigns.ListAttempts(r.Context(), campaignID, campaign.AttemptFilter{
-		ContactID:    params.ContactID,
-		Outcome:      campaign.Outcome(stringOr(params.Outcome)),
-		IsTestNumber: params.IsTestNumber,
-		PhoneNumber:  queryNumber(params.PhoneNumber),
-		Limit:        intOr(params.Limit, 50),
-		Offset:       intOr(params.Offset, 0),
+		ContactID:      params.ContactID,
+		Outcome:        campaign.Outcome(stringOr(params.Outcome)),
+		IsTestNumber:   params.IsTestNumber,
+		PhoneNumber:    queryNumber(params.PhoneNumber),
+		From:           params.From,
+		To:             params.To,
+		LeadIntent:     campaign.LeadIntent(stringOr(params.LeadIntent)),
+		HangupCause:    stringOr(params.HangupCause),
+		HasHangupCause: params.HasHangupCause,
+		SIPStatus:      params.SIPStatus,
+		HasSIPStatus:   params.HasSIPStatus,
+		TalkSecMin:     params.TalkSecMin,
+		TalkSecMax:     params.TalkSecMax,
+		EndedBy:        campaign.EndedBy(stringOr(params.EndedBy)),
+		HasEndedBy:     params.HasEndedBy,
+		BotOpening:     campaign.BotOpening(stringOr(params.BotOpening)),
+		HasBotOpening:  params.HasBotOpening,
+		Limit:          intOr(params.Limit, 50),
+		Offset:         intOr(params.Offset, 0),
 	})
 	if err != nil {
 		s.writeCampaignError(w, r, err)
@@ -298,6 +313,70 @@ func campaignOutcomeSummaryOut(s campaign.OutcomeSummary) api.CampaignOutcomeSum
 	}
 }
 
+// GetCampaignReport counts where a campaign's calls were lost over a window, in
+// days of the deployment's zone, as the call history's.
+func (s *Server) GetCampaignReport(w http.ResponseWriter, r *http.Request, campaignID openapi_types.UUID, params api.GetCampaignReportParams) {
+	report, err := s.campaigns.Report(r.Context(), campaignID, campaign.ReportFilter{
+		From: params.From, To: params.To, IsTestNumber: params.IsTestNumber, Zone: s.cfg.Location(),
+	})
+	if err != nil {
+		s.writeCampaignError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, campaignReportOut(report))
+}
+
+func campaignReportOut(r campaign.Report) api.CampaignReport {
+	out := api.CampaignReport{
+		CampaignID: r.CampaignID, From: r.From.UTC(), To: r.To.UTC(), TimeZone: r.Zone.String(),
+		Days:       make([]api.CampaignReportDay, 0, len(r.Days)),
+		Unanswered: make([]api.CampaignReportUnanswered, 0, len(r.Unanswered)),
+		TalkBands:  []api.CampaignTalkBand{},
+		Answered:   make([]api.CampaignReportAnswered, 0, len(r.Answered)),
+	}
+	for _, d := range r.Days {
+		day := api.CampaignReportDay{}
+		// Written by campaign.NewReport in this form.
+		day.Date.Time, _ = time.Parse(time.DateOnly, d.Date)
+		for _, o := range campaign.AllOutcomes() {
+			day.AttemptsByOutcome = append(day.AttemptsByOutcome,
+				api.CampaignOutcomeCount{Outcome: api.CampaignOutcome(o), Count: d.AttemptsByOutcome[o]})
+		}
+		for _, l := range campaign.AllLeadIntents() {
+			day.AttemptsByLeadIntent = append(day.AttemptsByLeadIntent,
+				api.CampaignLeadIntentCount{LeadIntent: api.CampaignLeadIntent(l), Count: d.AttemptsByLeadIntent[l]})
+		}
+		out.Days = append(out.Days, day)
+	}
+	for _, u := range r.Unanswered {
+		row := api.CampaignReportUnanswered{Outcome: api.CampaignOutcome(u.Outcome), Count: u.Count}
+		if u.HangupCause != "" {
+			row.HangupCause = &u.HangupCause
+		}
+		if u.SIPStatus != 0 {
+			row.SIPStatus = &u.SIPStatus
+		}
+		out.Unanswered = append(out.Unanswered, row)
+	}
+	for _, b := range campaign.TalkBands() {
+		out.TalkBands = append(out.TalkBands, api.CampaignTalkBand{TalkSecMin: b.MinSec, TalkSecMax: b.MaxSec})
+	}
+	for _, a := range r.Answered {
+		row := api.CampaignReportAnswered{Outcome: api.CampaignOutcome(a.Outcome), TalkBand: out.TalkBands[a.Band], Count: a.Count}
+		if a.EndedBy != "" {
+			by := api.CampaignCallEndedBy(a.EndedBy)
+			row.EndedBy = &by
+		}
+		out.Answered = append(out.Answered, row)
+	}
+	for _, o := range campaign.AllBotOpenings() {
+		opening := api.BotOpening(o)
+		out.Openings = append(out.Openings, api.CampaignReportOpening{BotOpening: &opening, Count: r.Openings[o]})
+	}
+	out.Openings = append(out.Openings, api.CampaignReportOpening{Count: r.Openings[""]})
+	return out
+}
+
 func campaignAttemptOut(a campaign.Attempt) api.CampaignAttempt {
 	out := api.CampaignAttempt{
 		ID: a.ID, CampaignID: a.CampaignID, ContactID: a.ContactID, Number: a.Number,
@@ -317,6 +396,14 @@ func campaignAttemptOut(a campaign.Attempt) api.CampaignAttempt {
 	if a.SIPStatus != 0 {
 		st := a.SIPStatus
 		out.SIPStatus = &st
+	}
+	if a.EndedBy != "" {
+		by := api.CampaignCallEndedBy(a.EndedBy)
+		out.EndedBy = &by
+	}
+	if a.BotOpening != "" {
+		o := api.BotOpening(a.BotOpening)
+		out.BotOpening = &o
 	}
 	if a.LeadIntent != "" {
 		i := api.CampaignLeadIntent(a.LeadIntent)

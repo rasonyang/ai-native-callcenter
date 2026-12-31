@@ -123,6 +123,20 @@ type AttemptFilter struct {
 	// ContactFilter.PhoneNumber: the client's value into the service, the
 	// canonical E.164 form into the repository.
 	PhoneNumber string
-	Limit       int
-	Offset      int
+	// From (inclusive) and To (exclusive) bound StartedAt; nil is open.
+	From, To *time.Time
+	// LeadIntent keeps the finished attempts that recorded it.
+	LeadIntent  LeadIntent
+	HangupCause string
+	SIPStatus   *int
+	// TalkSecMin and TalkSecMax are inclusive.
+	TalkSecMin, TalkSecMax *int
+	EndedBy                EndedBy
+	BotOpening             BotOpening
+	// The Has fields keep the attempts that carry the value, or, false, the
+	// ones it is absent on; nil is both.
+	HasHangupCause, HasSIPStatus, HasEndedBy, HasBotOpening *bool
+
+	Limit  int
+	Offset int
 }

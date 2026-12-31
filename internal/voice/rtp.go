@@ -333,6 +333,7 @@ func (r *RTPSession) PushDTMF(digit string) {
 	}
 }
 
+// Stop closes the session's socket and ends its loops. It is idempotent.
 func (r *RTPSession) Stop() {
 	// A pre-bound socket of a session that never started has no running flag
 	// to gate on; closing twice is harmless.
@@ -345,7 +346,8 @@ func (r *RTPSession) Stop() {
 	if r.conn != nil {
 		_ = r.conn.Close()
 	}
-	r.ClearTx()
+	// What is still queued stays there: it was never sent, and Pending goes on
+	// saying so to whoever asks afterwards what the far end heard (#1180).
 }
 
 func (r *RTPSession) readLoop() {

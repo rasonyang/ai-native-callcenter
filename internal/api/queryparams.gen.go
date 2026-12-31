@@ -17,7 +17,10 @@ var QueryEnumsByRoute = map[string]map[string][]string{
 		"status": {"DRAFT", "RUNNING", "PAUSED", "COMPLETED", "CANCELLED"},
 	},
 	"GET /campaigns/{campaignId}/attempts": {
-		"outcome": {"ANSWERED", "BOT_FAILED", "OVERFLOW", "NO_ANSWER", "BUSY", "REJECTED", "UNKNOWN", "TRANSIENT", "LINE_REJECTED", "ORIGINATE_FAILED", "INVALID_NUMBER", "DNC_SKIPPED", "MACHINE_ANSWERED"},
+		"botOpening": {"HEARD", "LEFT_DURING", "SPOKEN_OVER", "NO_OPENING"},
+		"endedBy":    {"PEER", "PLATFORM"},
+		"leadIntent": {"HIGH", "MEDIUM", "LOW", "NONE", "DO_NOT_CALL"},
+		"outcome":    {"ANSWERED", "BOT_FAILED", "OVERFLOW", "NO_ANSWER", "BUSY", "REJECTED", "UNKNOWN", "TRANSIENT", "LINE_REJECTED", "ORIGINATE_FAILED", "INVALID_NUMBER", "DNC_SKIPPED", "MACHINE_ANSWERED"},
 	},
 	"GET /campaigns/{campaignId}/contacts": {
 		"lastOutcome": {"ANSWERED", "BOT_FAILED", "OVERFLOW", "NO_ANSWER", "BUSY", "REJECTED", "UNKNOWN", "TRANSIENT", "LINE_REJECTED", "ORIGINATE_FAILED", "INVALID_NUMBER", "DNC_SKIPPED", "MACHINE_ANSWERED"},
@@ -61,13 +64,15 @@ var QueryEnumArraysByRoute = map[string]map[string][]string{
 // keyed "METHOD /path", names sorted. The generated binding also accepts a
 // bare date there and reads it as UTC midnight; the contract does not.
 var QueryDateTimesByRoute = map[string][]string{
-	"GET /audit-logs":             {"from", "to"},
-	"GET /cdrs":                   {"from", "to"},
-	"GET /cdrs/export":            {"from", "to"},
-	"GET /cdrs/mine":              {"from", "to"},
-	"GET /cdrs/recordings/export": {"from", "to"},
-	"GET /reports/daily":          {"from", "to"},
-	"GET /reports/me":             {"from", "to"},
-	"GET /reports/overview":       {"from", "to"},
-	"GET /reports/queues":         {"from", "to"},
+	"GET /audit-logs":                      {"from", "to"},
+	"GET /campaigns/{campaignId}/attempts": {"from", "to"},
+	"GET /campaigns/{campaignId}/report":   {"from", "to"},
+	"GET /cdrs":                            {"from", "to"},
+	"GET /cdrs/export":                     {"from", "to"},
+	"GET /cdrs/mine":                       {"from", "to"},
+	"GET /cdrs/recordings/export":          {"from", "to"},
+	"GET /reports/daily":                   {"from", "to"},
+	"GET /reports/me":                      {"from", "to"},
+	"GET /reports/overview":                {"from", "to"},
+	"GET /reports/queues":                  {"from", "to"},
 }

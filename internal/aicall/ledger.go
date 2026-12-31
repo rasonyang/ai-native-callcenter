@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/events"
 	"github.com/rasonyang/ai-native-callcenter/internal/flow"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
@@ -111,6 +112,9 @@ type callRecorder struct {
 	// one (obs.Machine*): by its wording (#409) or by the assistant-shape rule
 	// (#743), empty when nothing did.
 	machineKind string
+	// opening is what became of the call's opening line, empty until the
+	// session has ended (markOpening).
+	opening campaign.BotOpening
 	// botSession is this bot session's number on the call. Turn numbers start
 	// over when a caller is sent back to the bot, while transcript rows and the
 	// unique utterance index are call-scoped (#579). botLineSeq numbers this
@@ -413,6 +417,14 @@ func (r *callRecorder) markMachineAnswered(kind string) {
 	r.mu.Unlock()
 }
 
+// markOpening records what became of the call's opening line, as the session
+// said when it ended. It reaches the row as userData.botOpening (#1180).
+func (r *callRecorder) markOpening(opening campaign.BotOpening) {
+	r.mu.Lock()
+	r.opening = opening
+	r.mu.Unlock()
+}
+
 // markStarted records that the session started. Until then finish writes
 // nothing.
 func (r *callRecorder) markStarted() {
@@ -470,6 +482,11 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	hangupReason := r.hangupReason
 	isSessionLimited := r.isSessionLimited || r.isSilenceLimited
 	machineKind := r.machineKind
+	// Known on a call placed to a customer whose provider did not fail.
+	opening := r.opening
+	if endReason == "FAILED" || !call.isPlacedToCustomer {
+		opening = ""
+	}
 	r.mu.Unlock()
 	unbackedClaims := r.unbackedClaimList()
 
@@ -526,14 +543,16 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	// was going to a person, which the row cannot say otherwise.
 	//
 	// A call marked as answered by a machine (#409, #743) carries the
-	// machine's kind as botMachineKind (#664), however it ended. A call with
+	// machine's kind as botMachineKind (#664), however it ended, and a call
+	// placed to a customer what became of its opening line as botOpening
+	// (#1180), over a value of its own business data's. A call with
 	// none of these keeps the business data it was placed with, the same map.
 	userData := call.userData
 	botReason := transferReason
 	if botReason == "" && endReason == "HANGUP" {
 		botReason = hangupReason
 	}
-	if transferSummary != "" || botReason != "" || machineKind != "" {
+	if transferSummary != "" || botReason != "" || machineKind != "" || opening != "" {
 		userData = maps.Clone(call.userData)
 		if userData == nil {
 			userData = map[string]any{}
@@ -546,6 +565,9 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 		}
 		if machineKind != "" {
 			userData["botMachineKind"] = machineKind
+		}
+		if opening != "" {
+			userData[store.CDRUserDataBotOpening] = string(opening)
 		}
 	}
 

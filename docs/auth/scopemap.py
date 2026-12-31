@@ -206,6 +206,7 @@ OPS = {
     "listCampaignContacts":     (["campaigns:read"], S, True),
     "listCampaignAttempts":     (["campaigns:read"], S, True),
     "getCampaignOutcomeSummary":(["campaigns:read"], S, True),
+    "getCampaignReport":        (["campaigns:read"], S, True),
     "createCampaign":           (["campaigns:write"], S, True),
     "updateCampaign":           (["campaigns:write"], S, True),
     "deleteCampaign":           (["campaigns:write"], S, True),

@@ -31,11 +31,13 @@ type heldLedger struct {
 	readMu sync.Mutex
 	rows   map[uuid.UUID]store.CDR
 	ended  map[uuid.UUID]time.Time
+	// endedBy is each side told to a row already written, in order.
+	endedBy map[uuid.UUID][]string
 }
 
 func newHeldLedger() *heldLedger {
 	return &heldLedger{entered: make(chan struct{}, 4), release: make(chan struct{}),
-		rows: map[uuid.UUID]store.CDR{}, ended: map[uuid.UUID]time.Time{}}
+		rows: map[uuid.UUID]store.CDR{}, ended: map[uuid.UUID]time.Time{}, endedBy: map[uuid.UUID][]string{}}
 }
 
 func (l *heldLedger) InsertCDR(_ context.Context, cdr store.CDR) error {
@@ -60,6 +62,13 @@ func (l *heldLedger) MarkCallEnded(_ context.Context, callID uuid.UUID, endedAt 
 	l.readMu.Lock()
 	defer l.readMu.Unlock()
 	l.ended[callID] = endedAt
+	return nil
+}
+
+func (l *heldLedger) MarkCallEndedBy(_ context.Context, callID uuid.UUID, endedBy string) error {
+	l.readMu.Lock()
+	defer l.readMu.Unlock()
+	l.endedBy[callID] = append(l.endedBy[callID], endedBy)
 	return nil
 }
 
@@ -557,6 +566,61 @@ func TestTheCDREventReachesTheSamePeopleAfterTheCallHasGone(t *testing.T) {
 			slices.Sort(got)
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("received by %q\nwant        %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The bot writes the row of a call it keeps and cannot say who hung up. The
+// switch can, and the row is told once that row is there (#1180): only for a
+// call placed to a customer, whose first leg is the customer's, and before
+// CALL_CDR, so whoever reads the ledger on it reads the side too.
+func TestTheBotsRowIsToldWhichSideEndedAPlacedCall(t *testing.T) {
+	t.Parallel()
+	hangupBy := func(by EndedBy) []SwitchEvent {
+		events := slices.Clone(botKeptCall().events[:3])
+		customer := hangupAt("caller", "NORMAL_CLEARING", at(40))
+		customer.EndedBy = by
+		bot := hangupAt("bot", "NORMAL_CLEARING", at(40))
+		bot.EndedBy = EndedByPlatform // the bot's own leg says nothing about the customer
+		return append(events, customer, bot)
+	}
+	outbound := func(by EndedBy) writtenCall {
+		c := botKeptCall()
+		c.callType, c.events, c.provisional = events.CallTypeOutbound, hangupBy(by), true
+		return c
+	}
+	inbound := outbound(EndedByPeer)
+	inbound.callType = events.CallTypeInbound
+	agents := writtenCalls()[3]
+	agents.events = slices.Clone(agents.events)
+	for i := range agents.events {
+		if agents.events[i].Kind == KindChannelHangup {
+			agents.events[i].EndedBy = EndedByPeer
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		call writtenCall
+		want []string
+	}{
+		{"the customer hung up", outbound(EndedByPeer), []string{"PEER"}},
+		{"the platform hung up", outbound(EndedByPlatform), []string{"PLATFORM"}},
+		{"the switch did not say", outbound(""), nil},
+		{"a call a customer placed", inbound, nil},
+		{"a call an agent placed", agents, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWrittenRig(t)
+			close(rig.ledger.release)
+			callID := rig.finish(t, tc.call)
+			rig.event(t)
+			rig.ledger.readMu.Lock()
+			defer rig.ledger.readMu.Unlock()
+			if got := rig.ledger.endedBy[callID]; !slices.Equal(got, tc.want) {
+				t.Errorf("the row was told %v, want %v", got, tc.want)
 			}
 		})
 	}

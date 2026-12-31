@@ -153,6 +153,8 @@ type CampaignAttempt struct {
 	LeadJudgeDeadlineAt pgtype.Timestamptz `json:"leadJudgeDeadlineAt"`
 	SIPStatus           *int32             `json:"sipStatus"`
 	LeadVerdictCause    *string            `json:"leadVerdictCause"`
+	EndedBy             *string            `json:"endedBy"`
+	BotOpening          *string            `json:"botOpening"`
 }
 
 type CampaignContact struct {

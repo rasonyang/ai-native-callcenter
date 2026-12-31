@@ -30,10 +30,12 @@ type CDRLedger interface {
 }
 
 // recordingWaitLedger is a ledger that can also record, on a row already
-// written, that a recording started and that the call has ended.
+// written, that a recording started, that the call has ended and which side
+// ended it.
 type recordingWaitLedger interface {
 	MarkRecordingStarted(ctx context.Context, callID uuid.UUID) error
 	MarkCallEnded(ctx context.Context, callID uuid.UUID, endedAt time.Time) error
+	MarkCallEndedBy(ctx context.Context, callID uuid.UUID, endedBy string) error
 }
 
 var _ recordingWaitLedger = (*store.LedgerStore)(nil)
@@ -278,7 +280,9 @@ func (a *CDRAssembler) awaitBotSessions(callID uuid.UUID) {
 // noteCallEnded tells a row written while the call was up that it has ended,
 // whichever path writes the call's last row and whether or not this one did: a
 // bot's row is written as the bot leaves, and the call can go on without a row
-// to follow it.
+// to follow it. It also tells the row which side ended the customer's leg of a
+// call this platform placed, which the bot cannot know (#1180); a row this path
+// wrote says so already.
 func (a *CDRAssembler) noteCallEnded(snap Snapshot) {
 	ledger, ok := a.ledger.(recordingWaitLedger)
 	if !ok || snap.EndedAt == nil {
@@ -288,6 +292,15 @@ func (a *CDRAssembler) noteCallEnded(snap Snapshot) {
 	defer cancel()
 	if err := ledger.MarkCallEnded(ctx, snap.CallID, *snap.EndedAt); err != nil {
 		a.log.Error("could not note on the cdr that the call ended",
+			"callId", snap.CallID, "error", err)
+	}
+	originator, _ := split(snap)
+	if snap.CallType != events.CallTypeOutbound || originator == nil || originator.EndedBy == "" ||
+		isAgentPlaced(originator) {
+		return
+	}
+	if err := ledger.MarkCallEndedBy(ctx, snap.CallID, string(originator.EndedBy)); err != nil {
+		a.log.Error("could not note on the cdr which side ended the call",
 			"callId", snap.CallID, "error", err)
 	}
 }

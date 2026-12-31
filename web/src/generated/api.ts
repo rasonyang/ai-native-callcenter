@@ -1727,7 +1727,7 @@ export interface paths {
         };
         /**
          * List a campaign's attempts
-         * @description Newest first. contactId, outcome, isTestNumber and phoneNumber narrow the list, together, and total counts what they keep. Needs campaigns:read.
+         * @description Newest first. Every filter narrows the list, together, and total counts what they keep. The filters are the ones getCampaignReport counts by, so each of its counts is the total here with the same filters; hasHangupCause, hasSipStatus, hasEndedBy and hasBotOpening reach the attempts a value is absent on. Needs campaigns:read.
          */
         get: operations["listCampaignAttempts"];
         put?: never;
@@ -1750,6 +1750,26 @@ export interface paths {
          * @description Attempts by outcome, contacts by last outcome and by lead, the two kinds of opt-out, and the callbacks the campaign's leads filed, counted from what is stored when the request is made. Each count is the total of a listing filtered the same way, named on its field. isTestNumber leaves test calls out (or keeps only them) and filters every listing alike: attempts by their own isTestNumber, contacts, leads and opt-outs by their latest finished attempt's, callbacks by the attempt of the call that filed them. Needs campaigns:read.
          */
         get: operations["getCampaignOutcomeSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/campaigns/{campaignId}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get where a campaign's calls were lost, day by day
+         * @description Over a window: each day's attempts by outcome and by lead, why calls were not answered, how long answered calls lasted and which side hung up, and what became of the bot's opening line. ANSWERED is a call a person answered as far as the platform can tell, MACHINE_ANSWERED one a machine did, BOT_FAILED and OVERFLOW this platform's own failures; the report counts them apart and draws no conclusion. getCampaignOutcomeSummary covers the whole campaign. Needs campaigns:read.
+         */
+        get: operations["getCampaignReport"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3032,11 +3052,11 @@ export interface components {
             recordingState: components["schemas"]["RecordingState"];
             /** @description Each kind of claim the bot made with no tool call behind it, once. Absent when it made none. Recording one does not change whether the call counts as contained: a call can be contained and still carry one, and a containment figure that should not count a caller who was told something that never happened leaves such calls out. */
             unbackedClaims?: components["schemas"]["UnbackedClaim"][];
-            /** @description The call's business data (UserData), and the keys the platform adds beside it when a bot served the call, such as botReason and botSummary. botMachineKind is set when, on a call the platform placed to a customer, the bot marked the call as answered by a machine: VOICEMAIL, CALL_ASSISTANT or CARRIER_ANNOUNCEMENT when the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's; CUSTOMER_PLAYING_ASSISTANT when the callee said no such words but, on a Chinese call, spoke as a phone's call assistant that plays the customer does (a long sentence said again word for word, or a run of long turns, many of them questions, with hardly a short reply), and the platform then ends the call through the flow's closing target when the flow has one. The kind is that of whatever marked the call first, kept for reports. It is absent when the call was not marked. A campaign attempt whose call carries it is MACHINE_ANSWERED, unless the bot side failed or the attempt recorded a HIGH or MEDIUM lead (CampaignOutcome); a call recognised as a call assistant that plays the customer keeps no such lead. The keys are open and may grow. */
+            /** @description The call's business data (UserData), and the keys the platform adds beside it when a bot served the call, such as botReason and botSummary. botMachineKind is set when, on a call the platform placed to a customer, the bot marked the call as answered by a machine: VOICEMAIL, CALL_ASSISTANT or CARRIER_ANNOUNCEMENT when the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's; CUSTOMER_PLAYING_ASSISTANT when the callee said no such words but, on a Chinese call, spoke as a phone's call assistant that plays the customer does (a long sentence said again word for word, or a run of long turns, many of them questions, with hardly a short reply), and the platform then ends the call through the flow's closing target when the flow has one. The kind is that of whatever marked the call first, kept for reports. It is absent when the call was not marked. A campaign attempt whose call carries it is MACHINE_ANSWERED, unless the bot side failed or the attempt recorded a HIGH or MEDIUM lead (CampaignOutcome); a call recognised as a call assistant that plays the customer keeps no such lead. botOpening is set when the bot's session ran on a call the platform placed to a customer and its AI provider did not fail: what became of the bot's opening line, one of BotOpening's values; absent, it is not known. The keys are open and may grow. */
             userData?: {
                 [key: string]: unknown;
             };
-            /** @description Technical residue (switch causes and the like); never business data. On a call placed to an outside number, the carrier-facing leg adds sipStatus (a number: the SIP status the far end ended the call with, such as 408 or 487 for a carrier that ends an unanswered call itself, present only when the switch reported one), ringStartedAt (an RFC 3339 UTC timestamp with fractional seconds: when that leg first sent a 180 or 183, present only when it did) and endedBy (which side ended that leg: PEER for its far end, as when the carrier ends a ringing call itself, or PLATFORM for this platform, as when its ring timeout cancels the call; present only when the switch said). The keys are open and may grow. */
+            /** @description Technical residue (switch causes and the like); never business data. On a call placed to an outside number, the carrier-facing leg adds sipStatus (a number: the SIP status the far end ended the call with, such as 408 or 487 for a carrier that ends an unanswered call itself, present only when the switch reported one), ringStartedAt (an RFC 3339 UTC timestamp with fractional seconds: when that leg first sent a 180 or 183, present only when it did) and endedBy (which side ended that leg: PEER for its far end, as when the carrier ends a ringing call itself, or PLATFORM for this platform, as when its ring timeout cancels the call; present only when the switch said; on a call the bot finished it is added once the switch has reported the call's end, a moment after the row is written, so a webhook delivery of such a call does not carry it). The keys are open and may grow. */
             tech?: {
                 [key: string]: unknown;
             };
@@ -4233,6 +4253,10 @@ export interface components {
             sipStatus?: number;
             /** @description Seconds the customer spent in conversation with the bot. A campaign call never reaches an agent, so this is the CDR's botSec plus talkSec, not talkSec alone. */
             talkSec?: number;
+            /** @description Which side ended the customer's leg. Absent when the switch did not say, on an attempt with no call record, and for a moment after the call ends. */
+            endedBy?: components["schemas"]["CampaignCallEndedBy"];
+            /** @description What became of the bot's opening line: the CDR's userData.botOpening, kept on the attempt. Absent when it is not known, and on a call no bot talked on. */
+            botOpening?: components["schemas"]["BotOpening"];
             /** @description True when the outcome reached the customer, so it counts against maxAttempts and holds the number from other campaigns for the deployment's frequency window. */
             isTouched: boolean;
             /** @description True when the number was on the list of test numbers at the moment the attempt was placed. History: taking the number off the list later does not change it. */
@@ -4274,6 +4298,87 @@ export interface components {
             optOuts: components["schemas"]["CampaignOptOutCounts"];
             /** @description The callbacks the campaign's calls filed, by their status now; together, every callback filed. In a campaign only a HIGH lead files one, when its call ends, on the follow-up queue. Each is the callback listCallbacks returns for the callId of one of the campaign's attempts, which for a HIGH lead is the contact's lastCallId. */
             callbacksByStatus: components["schemas"]["CampaignCallbackStatusCount"][];
+        };
+        /**
+         * @description Which side ended the customer's leg of a campaign call: the CDR's tech.endedBy. PEER is its far end, the callee or the carrier in between, which cannot be told apart: on an unanswered call it is as a rule the carrier. PLATFORM is this platform, as when the bot says goodbye and hangs up or a ring timeout cancels the call.
+         * @enum {string}
+         */
+        CampaignCallEndedBy: "PEER" | "PLATFORM";
+        /**
+         * @description What became of the bot's opening line on a call this platform placed to a customer, decided by the bot's session when the call ends, from what was played and never from what was generated. HEARD: the callee heard the opening, or its replay, to its final clause: it played in full, or the callee first spoke inside its last clause. LEFT_DURING: the call ended before that, and no later turn of the bot had been heard either; a callee who left before the opening began to play is one, and so is one who hung up inside its last clause. SPOKEN_OVER: the opening was never heard to that point, but the conversation went on: at least one audible 20 ms frame of a later turn of the bot, one that was not muted, was played. A replay of the opening counts as the opening and never as a later turn. NO_OPENING: the flow has no opening line. Absent where one of these could be expected: not known (a call made before this was recorded, one whose bot session was lost, one whose AI provider failed).
+         * @enum {string}
+         */
+        BotOpening: "HEARD" | "LEFT_DURING" | "SPOKEN_OVER" | "NO_OPENING";
+        /** @description One calendar day of a campaign's report, in CampaignReport.timeZone. */
+        CampaignReportDay: {
+            /**
+             * Format: date
+             * @description The day, in CampaignReport.timeZone. Where the window begins or ends inside a day, only the attempts inside the window are counted in it.
+             */
+            date: string;
+            /** @description The day's finished attempts by outcome, every outcome once in the enum's order, zero included. Each count is the total of listCampaignAttempts with that outcome and the day as from and to. */
+            attemptsByOutcome: components["schemas"]["CampaignOutcomeCount"][];
+            /** @description The day's finished attempts by the lead they recorded, every intent once in the enum's order, zero included. An attempt that recorded none is in none. Each count is the total of listCampaignAttempts with that leadIntent and the day as from and to. */
+            attemptsByLeadIntent: components["schemas"]["CampaignLeadIntentCount"][];
+        };
+        /** @description Finished attempts nobody and nothing answered that ended alike. */
+        CampaignReportUnanswered: {
+            outcome: components["schemas"]["CampaignOutcome"];
+            /** @description Absent when the attempts have none (listCampaignAttempts: hasHangupCause=false). */
+            hangupCause?: string;
+            /** @description Absent when the switch reported none (listCampaignAttempts: hasSipStatus=false). */
+            sipStatus?: number;
+            /** @description The total of listCampaignAttempts with the same window, outcome, hangupCause and sipStatus. */
+            count: number;
+        };
+        /** @description A band of talk time in seconds, both ends inclusive. */
+        CampaignTalkBand: {
+            talkSecMin: number;
+            /** @description Absent on the last band, which has no upper end. */
+            talkSecMax?: number;
+        };
+        /** @description Finished attempts that were answered and ended alike. */
+        CampaignReportAnswered: {
+            outcome: components["schemas"]["CampaignOutcome"];
+            talkBand: components["schemas"]["CampaignTalkBand"];
+            /** @description Which side hung up. Absent when it is not known (listCampaignAttempts: hasEndedBy=false). */
+            endedBy?: components["schemas"]["CampaignCallEndedBy"];
+            /** @description The total of listCampaignAttempts with the same window, outcome, talkSecMin, talkSecMax and endedBy. */
+            count: number;
+        };
+        /** @description ANSWERED attempts on which the same became of the opening line. */
+        CampaignReportOpening: {
+            /** @description Absent on the row of the attempts it is not known for (listCampaignAttempts: hasBotOpening=false). */
+            botOpening?: components["schemas"]["BotOpening"];
+            /** @description The total of listCampaignAttempts with the same window, outcome ANSWERED and botOpening. */
+            count: number;
+        };
+        /** @description Where a campaign's calls were lost over a window, and day by day. Counted from the stored attempts when it is read, by when each began (startedAt), so a call record revised after the call moves its attempt from one count to another once. Only finished attempts are counted. Every count is the total of listCampaignAttempts with the same from, to and isTestNumber and the filters its own description names. */
+        CampaignReport: {
+            /** Format: uuid */
+            campaignId: string;
+            /**
+             * Format: date-time
+             * @description The start of the window counted, inclusive.
+             */
+            from: string;
+            /**
+             * Format: date-time
+             * @description The end of the window counted, exclusive.
+             */
+            to: string;
+            /** @description The zone the days are cut in, an IANA name: the deployment's (AICC_TIME_ZONE, the same as CDRList.timeZone), so a day here is the same day as in the call history. It is not the campaign's own timeZone, which decides when its contacts may be called. A client that asks for calendar days turns them into from and to in this zone. */
+            timeZone: string;
+            /** @description Every calendar day of the window, oldest first, days without calls included. */
+            days: components["schemas"]["CampaignReportDay"][];
+            /** @description The attempts that were not answered (every outcome but ANSWERED, MACHINE_ANSWERED, BOT_FAILED and OVERFLOW), by outcome, hangup cause and SIP status: outcomes in the enum's order, the largest count first within one. Only combinations that occurred. */
+            unanswered: components["schemas"]["CampaignReportUnanswered"][];
+            /** @description The bands talk time is counted in, shortest first. They are fixed. */
+            talkBands: components["schemas"]["CampaignTalkBand"][];
+            /** @description The attempts that were answered (ANSWERED, MACHINE_ANSWERED, BOT_FAILED and OVERFLOW), by outcome, talk time and the side that hung up: in the enum's order, the band's and the side's, not known last. Only combinations that occurred. */
+            answered: components["schemas"]["CampaignReportAnswered"][];
+            /** @description The ANSWERED attempts by what became of the bot's opening line: every value once in the enum's order, then the ones it is not known for, zero included. */
+            openings: components["schemas"]["CampaignReportOpening"][];
         };
         /** @description How many attempts or contacts of a campaign have one outcome. */
         CampaignOutcomeCount: {
@@ -7695,6 +7800,32 @@ export interface operations {
                 isTestNumber?: boolean;
                 /** @description Only the attempts that dialled this number: every call placed to the campaign's contact with this number. Typed as it is dialled in the campaign's own country, without a country code, it is completed with the campaign's defaultCountryCode (else the deployment's AICC_DEFAULT_COUNTRY_CODE) after one leading trunk 0 is dropped, as an imported row is: "13800138000" and "138 0013 8000" are "+8613800138000" when the code is 86. "+" or "00" in front makes it international and it is read as it is, so an E.164 value works too. Spaces, dashes, dots and round brackets are ignored; an unencoded + (which arrives as a space) still reads as +. The match is exact, on the whole number: part of a number (its last digits, say) matches nothing. A value that is not a phone number is 400 VALIDATION_FAILED, params {field: "phoneNumber", rule: NUMBER_INVALID or NUMBER_EMPTY}. Omitted or empty: no narrowing. */
                 phoneNumber?: string;
+                /** @description RFC 3339 window start, inclusive: attempts that began (startedAt) at or after it. */
+                from?: string;
+                /** @description RFC 3339 window end, exclusive: attempts that began before it. */
+                to?: string;
+                /** @description Only finished attempts that recorded this lead. */
+                leadIntent?: components["schemas"]["CampaignLeadIntent"];
+                /** @description Only attempts with exactly this hangup cause. Empty: no narrowing. */
+                hangupCause?: string;
+                /** @description true: only attempts with a hangup cause. false: only those without one. */
+                hasHangupCause?: boolean;
+                /** @description Only attempts the far end ended with this SIP status. */
+                sipStatus?: number;
+                /** @description true: only attempts with a sipStatus. false: only those without one. */
+                hasSipStatus?: boolean;
+                /** @description Only finished attempts whose talkSec is at least this many seconds (inclusive). */
+                talkSecMin?: number;
+                /** @description Only finished attempts whose talkSec is at most this many seconds (inclusive). */
+                talkSecMax?: number;
+                /** @description Only attempts whose customer leg this side ended. */
+                endedBy?: components["schemas"]["CampaignCallEndedBy"];
+                /** @description true: only attempts with an endedBy. false: only those it is not known for. */
+                hasEndedBy?: boolean;
+                /** @description Only attempts on which this became of the bot's opening line. */
+                botOpening?: components["schemas"]["BotOpening"];
+                /** @description true: only attempts with a botOpening. false: only those it is not known for. */
+                hasBotOpening?: boolean;
                 /** @description At most 1000 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;
                 offset?: number;
@@ -7745,6 +7876,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CampaignOutcomeSummary"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getCampaignReport: {
+        parameters: {
+            query?: {
+                /** @description RFC 3339 window start, inclusive, by when an attempt began (startedAt). Absent: the first instant of the seventh day up to and including the one the window ends in, so without from and to the report covers the last seven days, today included. A client that filters by calendar day takes the day's midnight in the deployment's time zone (CampaignReport.timeZone). */
+                from?: string;
+                /** @description RFC 3339 window end, exclusive. Absent: the end of today in the deployment's time zone. It must be later than from (400, params.rule WINDOW_EMPTY) and at most 92 days after it (400, params.rule WINDOW_TOO_LONG). */
+                to?: string;
+                /** @description Absent: every attempt. false: leave out attempts to test numbers. true: count only those. */
+                isTestNumber?: boolean;
+            };
+            header?: never;
+            path: {
+                campaignId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The campaign's report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignReport"];
                 };
             };
             400: components["responses"]["BadRequest"];

@@ -48,7 +48,13 @@ func (r tailRig) audio(frames int) {
 // is.
 func (r tailRig) telling(t *testing.T, turn int, isLine bool) {
 	t.Helper()
-	r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine})
+	r.tellingAs(t, turn, provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine})
+}
+
+// tellingAs is telling, with the event that starts the turn.
+func (r tailRig) tellingAs(t *testing.T, turn int, start provider.Event) {
+	t.Helper()
+	r.send(start)
 	r.audio(r.openingFrames)
 	waitLong(t, "the telling to be queued", func() bool { return r.leg.Pending() >= r.openingFrames-2 })
 	r.leg.play(10)
