@@ -486,6 +486,74 @@ func (d dumped) event(name string, at time.Time, extra map[string]string) *esl.E
 	return esl.NewEvent(h, "")
 }
 
+// isCallingLegDump reports whether a channel read back from a dump is the leg
+// that placed its call rather than one raised towards somebody.
+func isCallingLegDump(d dumped) bool {
+	switch d.variable(VarPlacedBy) {
+	case PlacedByDialAI, PlacedByDial:
+		return true
+	}
+	if strings.EqualFold(d.get("Call-Direction"), "inbound") {
+		return true
+	}
+	return d.variable("aicc_parent_channel") == d.get("Unique-ID")
+}
+
+// adoptedCreateExtra rebuilds the CHANNEL_CREATE the live path saw from what
+// the placement stamped on the leg.
+func adoptedCreateExtra(d dumped) map[string]string {
+	extra := map[string]string{}
+	if d.variable(VarPlacedBy) == PlacedByDialAI {
+		// The AI outbound leg carries no call-type stamp (the dialplan
+		// forwards that to the bot as an agent's own call), and after its
+		// transfer to a queue the switch's destination names the queue
+		// extension. Rebuild the create the platform saw: outbound, typed
+		// OUTBOUND, with the number DialAI dialled.
+		extra["Call-Direction"] = "outbound"
+		extra["variable_aicc_call_type"] = string(events.CallTypeOutbound)
+		if to := d.variable(VarPlacedTo); to != "" {
+			extra["Caller-Destination-Number"] = to
+		}
+	}
+	return extra
+}
+
+// adoptedCallType is the type an adopted call had when the live path read its
+// creating leg. A called leg does not decide it; the leg that placed the call
+// does.
+func adoptedCallType(d dumped) (events.CallType, bool) {
+	if d.variable(VarPlacedBy) == PlacedByDialAI {
+		return events.CallTypeOutbound, true
+	}
+	if !isCallingLegDump(d) {
+		return "", false
+	}
+	ev, ok := Normalize(d.event("CHANNEL_CREATE", d.createdAt(), adoptedCreateExtra(d)))
+	if !ok {
+		return "", false
+	}
+	return adoptedCallTypeOf(ev), true
+}
+
+// adoptedCallTypeOf reads a calling leg's type from a dump taken after the
+// dialplan has run. aicc_internal exports INTERNAL on every calling channel it
+// routes to an extension, including an outside caller sent straight to a phone
+// and a customer sent on to one after being dialled. Live, the type is read at
+// CHANNEL_CREATE before that stamp; here the leg's own managed-phone mark
+// (aicc_extension) and direction tell the internal call from the other two.
+func adoptedCallTypeOf(ev SwitchEvent) events.CallType {
+	if events.CallType(ev.CallTypeHint) != events.CallTypeInternal {
+		return callTypeOf(ev)
+	}
+	if ev.Raw.Variable("aicc_extension") != "" {
+		return events.CallTypeInternal
+	}
+	if ev.Direction == DirectionInbound {
+		return events.CallTypeInbound
+	}
+	return events.CallTypeOutbound
+}
+
 // AdoptLiveChannels asks the switch what it holds and brings the registry up
 // to date with it, returning the channels of ours it found.
 //
@@ -611,6 +679,47 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		found = append(found, ch)
 	}
 
+	// The originator is the leg the switch created first, not whichever leg
+	// the listing happened to name first; when the switch gave both the same
+	// creation time, the calling leg is the caller.
+	slices.SortStableFunc(adopted, func(a, b dumped) int {
+		if c := a.createdAt().Compare(b.createdAt()); c != 0 {
+			return c
+		}
+		if a.variable("aicc_call_id") != b.variable("aicc_call_id") {
+			return 0
+		}
+		aCalling, bCalling := isCallingLegDump(a), isCallingLegDump(b)
+		switch {
+		case aCalling == bCalling:
+			return 0
+		case aCalling:
+			return -1
+		default:
+			return 1
+		}
+	})
+	// A call's type is decided by the leg that placed it, not by whichever of
+	// its legs is read or listed first: aicc_internal stamps INTERNAL on the
+	// calling leg of every call it routes to an extension (#1217).
+	callTypes := map[uuid.UUID]events.CallType{}
+	for _, d := range adopted {
+		raw := d.variable("aicc_call_id")
+		if raw == "" {
+			continue
+		}
+		callID, err := uuid.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if _, seen := callTypes[callID]; seen {
+			continue
+		}
+		if callType, ok := adoptedCallType(d); ok {
+			callTypes[callID] = callType
+		}
+	}
+
 	replayAnswer := func(d dumped) {
 		if d.isAnswered() {
 			c.replay(ctx, d.event("CHANNEL_ANSWER", d.answeredAt(), nil))
@@ -622,17 +731,10 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 	// Creation, then answer, for every channel; a bridge needs both of its
 	// legs on the books, so those come last.
 	for _, d := range adopted {
-		extra := map[string]string{}
-		if d.variable(VarPlacedBy) == PlacedByDialAI {
-			// The AI outbound leg carries no call-type stamp (the dialplan
-			// forwards that to the bot as an agent's own call), and after its
-			// transfer to a queue the switch's destination names the queue
-			// extension. Rebuild the create the platform saw: outbound, typed
-			// OUTBOUND, with the number DialAI dialled.
-			extra["Call-Direction"] = "outbound"
-			extra["variable_aicc_call_type"] = string(events.CallTypeOutbound)
-			if to := d.variable(VarPlacedTo); to != "" {
-				extra["Caller-Destination-Number"] = to
+		extra := adoptedCreateExtra(d)
+		if callID, err := uuid.Parse(d.variable("aicc_call_id")); err == nil {
+			if callType, ok := callTypes[callID]; ok {
+				extra["variable_aicc_call_type"] = string(callType)
 			}
 		}
 		c.replayCreate(ctx, d.event("CHANNEL_CREATE", d.createdAt(), extra))

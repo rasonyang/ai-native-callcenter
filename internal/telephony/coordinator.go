@@ -2211,6 +2211,21 @@ func legNumber(ev SwitchEvent) string {
 	if ev.Direction == DirectionInbound {
 		return ev.ANI
 	}
+	if !isCalledLeg(ev) {
+		// On a calling leg dialed_user and the destination name the callee
+		// once it has bridged to user/<extension> (#1202). The leg's own
+		// number is the managed phone it is at (click-to-dial's aicc_extension)
+		// or the number the call was for (aicc_destination, stamped by the
+		// placement and exported to the customer's leg), falling back to its
+		// ANI when neither is there.
+		if ext := ev.Raw.Variable("aicc_extension"); ext != "" {
+			return ext
+		}
+		if destination := ev.Raw.Variable("aicc_destination"); destination != "" {
+			return destination
+		}
+		return ev.ANI
+	}
 	if dialed := ev.Raw.Variable("dialed_user"); dialed != "" {
 		return dialed
 	}
