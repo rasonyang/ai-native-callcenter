@@ -267,9 +267,12 @@ func TestTheRowOfACallThatListensFirst(t *testing.T) {
 		r.saysTheOpening(false, nil, false)
 		waitLong(t, "the pump to hold the opening", func() bool { return len(r.model.events) == 0 })
 		r.play(scenario(slots('n', 800), slots('v', 400), slots('n', 300)))
-		const frames = 25 // saysTheOpening's half a second
-		waitLong(t, "the opening to be queued", func() bool { return r.leg.Pending() >= frames-2 })
-		r.leg.play(2 * frames)
+		waitLong(t, "all of the opening to be queued", func() bool {
+			r.session.mu.Lock()
+			defer r.session.mu.Unlock()
+			return r.session.isOpeningTailQueued
+		})
+		r.leg.play(r.leg.Pending())
 		checkBotOpening(t, leaves(t, r), campaign.BotOpeningHeard)
 	})
 }
