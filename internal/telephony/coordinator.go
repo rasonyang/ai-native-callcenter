@@ -2064,10 +2064,11 @@ func managedExtensionOf(ev SwitchEvent) string {
 // which one.
 //
 // An inbound leg belongs to an agent only through what our own switch stamped
-// on it: dialed_user (the user endpoint wrote the managed extension it
-// resolved on a leg raised towards one) or aicc_extension (an authenticated
-// phone's own INVITE, stamped by the directory, or a click-to-dial leg our
-// originate raised). Its ANI never decides. A carrier chooses the caller id,
+// on it: aicc_extension (an authenticated phone's own INVITE, stamped by the
+// directory, or a click-to-dial leg our originate raised). Its ANI never
+// decides, and neither does dialed_user: the user endpoint writes it on the
+// calling leg as well once that leg bridges to user/<extension>, so a leg
+// adopted from a dump taken after the bridge would carry its callee (#1202). A carrier chooses the caller id,
 // and a caller whose number matches a signed-in extension is a customer at no
 // phone of ours, not the agent at that extension (#110). This holds in every
 // dialplan context, not only public.
@@ -2079,8 +2080,8 @@ func managedExtensionOf(ev SwitchEvent) string {
 // the person they dialled: both legs of an internal call then carry the same
 // agent id, the cockpit takes whichever party comes first, and the one being
 // rung is shown their caller's leg — "Calling out", dialling, on the screen of
-// somebody whose phone is ringing (owner-reported 2026-08-22, live). So an
-// outbound leg also matches on its destination; an inbound leg does not.
+// somebody whose phone is ringing (owner-reported 2026-08-22, live). So only
+// an outbound leg matches on dialed_user and its destination.
 //
 // The dialled number is not a reliable key either. A browser softphone
 // registers with a random contact user, so a leg dialled at user/1001 arrives
@@ -2092,12 +2093,13 @@ func (c *Coordinator) agentForLeg(ctx context.Context, ev SwitchEvent) (agentID 
 	if c.agents == nil {
 		return uuid.Nil, "", false
 	}
-	candidates := []string{
-		ev.Raw.Variable("dialed_user"),
-		ev.Raw.Variable("aicc_extension"),
-	}
+	candidates := []string{ev.Raw.Variable("aicc_extension")}
 	if ev.Direction == DirectionOutbound {
-		candidates = append(candidates, ev.DestinationNumber)
+		candidates = []string{
+			ev.Raw.Variable("dialed_user"),
+			ev.Raw.Variable("aicc_extension"),
+			ev.DestinationNumber,
+		}
 	}
 	for _, candidate := range candidates {
 		if candidate == "" {
