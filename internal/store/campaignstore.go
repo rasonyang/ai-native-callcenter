@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
@@ -535,8 +536,12 @@ func (c *CampaignStore) Report(ctx context.Context, campaignID uuid.UUID, f camp
 	for i, b := range bands {
 		starts[i] = int32(b.MinSec)
 	}
+	var days []pgtype.Timestamptz
+	for _, start := range f.DayStarts() {
+		days = append(days, ts(start))
+	}
 	rows, err := c.q.CampaignReportGroups(ctx, queries.CampaignReportGroupsParams{
-		CampaignID: campaignID, TimeZone: f.Zone.String(), BandStarts: starts,
+		CampaignID: campaignID, DayStarts: days, BandStarts: starts,
 		StartedFrom: ts(*f.From), StartedTo: ts(*f.To), IsTestNumber: f.IsTestNumber,
 	})
 	if err != nil {
@@ -545,10 +550,10 @@ func (c *CampaignStore) Report(ctx context.Context, campaignID uuid.UUID, f camp
 	groups := make([]campaign.ReportGroup, len(rows))
 	for i, r := range rows {
 		groups[i] = campaign.ReportGroup{
-			Date: r.Day, Outcome: campaign.Outcome(deref(r.Outcome)), LeadIntent: campaign.LeadIntent(deref(r.LeadIntent)),
+			// width_bucket counts from 1.
+			Day: int(r.Day) - 1, Outcome: campaign.Outcome(deref(r.Outcome)), LeadIntent: campaign.LeadIntent(deref(r.LeadIntent)),
 			HangupCause: deref(r.HangupCause), SIPStatus: int(derefInt(r.SIPStatus)),
 			EndedBy: campaign.EndedBy(deref(r.EndedBy)), BotOpening: campaign.BotOpening(deref(r.BotOpening)),
-			// width_bucket counts from 1.
 			Band: int(r.TalkBand) - 1, N: int(r.N),
 		}
 	}

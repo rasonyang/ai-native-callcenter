@@ -233,6 +233,11 @@ func TestACampaignsReportCountsWhatItsRowsSay(t *testing.T) {
 		{"the same instants in Shanghai", "Asia/Shanghai", f.from, f.to, nil, 31, 2},
 		{"without test numbers", "America/New_York", f.from, f.to, &no, 30, 3},
 		{"test numbers alone", "Asia/Shanghai", f.from, f.to, &yes, 31, 2},
+		// Older names, which Go's zone database knows and the one of the
+		// postgres image a deployment runs (Debian) does not.
+		{"an older name of a zone", "US/Pacific", f.from, f.to, nil, 31, 2},
+		{"an older name of a zone half an hour off", "Asia/Calcutta", f.from, f.to, nil, 31, 2},
+		{"midnight comes twice on 25 October", "Atlantic/Azores", f.from, f.to, nil, 31, 2},
 		{"the day New York has 25 hours", "America/New_York", time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC),
 			time.Date(2026, 11, 2, 5, 0, 0, 0, time.UTC), nil, 1, 0},
 		{"a window that starts and ends in the middle of a day", "Asia/Shanghai", f.from.Add(90 * time.Minute),

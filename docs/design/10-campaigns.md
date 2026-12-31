@@ -1679,6 +1679,8 @@ The shapes are `docs/openapi.json`'s; this is what they mean and why.
   - Finished attempts whose `startedAt` is in [`from`, `to`), the last seven days without them, at
     most 92 days. A day is cut in the deployment's zone (`AICC_TIME_ZONE`), as in call history and
     not in the campaign's own `timeZone`; the answer names it, and lists every day of the range.
+    The days are cut in Go (`ReportFilter.DayStarts`) and PostgreSQL only sorts attempts into them:
+    its zone database may lack a name that Go's knows (`US/Pacific` in Debian's `postgres:18`).
   - Four breakdowns: per day by outcome and by lead intent; not answered, by outcome, hangup cause
     and SIP status; answered, by outcome, talk band and the side that hung up; `ANSWERED`, by what
     became of the opening line (02-ai-voice.md §6).

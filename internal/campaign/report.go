@@ -93,16 +93,12 @@ type ReportFilter struct {
 // withWindow is the filter with its window filled in and checked. now is the
 // moment the default window ends on the day of.
 func (f ReportFilter) withWindow(now time.Time) (ReportFilter, error) {
-	dayStart := func(t time.Time, days int) time.Time {
-		y, m, d := t.In(f.Zone).Date()
-		return wallClock(y, m, d+days, 0, true, f.Zone)
-	}
 	if f.To == nil {
-		to := dayStart(now, 1)
+		to := f.dayStart(now, 1)
 		f.To = &to
 	}
 	if f.From == nil {
-		from := dayStart(f.To.Add(-1), 1-reportDefaultDays)
+		from := f.dayStart(f.To.Add(-1), 1-reportDefaultDays)
 		f.From = &from
 	}
 	if !f.From.Before(*f.To) {
@@ -112,6 +108,26 @@ func (f ReportFilter) withWindow(now time.Time) (ReportFilter, error) {
 		return f, unreadable("from", "WINDOW_TOO_LONG", "a report covers at most %d days", reportMaxDays)
 	}
 	return f, nil
+}
+
+// dayStart is the first instant of the calendar day in Zone that is days after
+// the day of t.
+func (f ReportFilter) dayStart(t time.Time, days int) time.Time {
+	y, m, d := t.In(f.Zone).Date()
+	return wallClock(y, m, d+days, 0, true, f.Zone)
+}
+
+// DayStarts is the first instant of every calendar day of the window in Zone,
+// oldest first; the first is at or before From. f is a filter with its window.
+// The days are cut here and nowhere else: PostgreSQL has a zone database of its
+// own, which may not know a name Go's does.
+func (f ReportFilter) DayStarts() []time.Time {
+	var out []time.Time
+	// By calendar and not by 24 hours: a day of a clock change has 23 or 25.
+	for start := f.dayStart(*f.From, 0); start.Before(*f.To); start = f.dayStart(*f.From, len(out)) {
+		out = append(out, start)
+	}
+	return out
 }
 
 // Report is where a campaign's calls were lost over a window, and day by day.
@@ -167,7 +183,8 @@ type AnsweredCount struct {
 
 // ReportGroup is N finished attempts alike in everything a report counts by.
 type ReportGroup struct {
-	Date        string
+	// Day is the place of the attempts' day in ReportFilter.DayStarts.
+	Day         int
 	Outcome     Outcome
 	LeadIntent  LeadIntent
 	HangupCause string
@@ -181,22 +198,13 @@ type ReportGroup struct {
 // NewReport adds the groups up. f is a filter with its window.
 func NewReport(campaignID uuid.UUID, f ReportFilter, groups []ReportGroup) Report {
 	out := Report{CampaignID: campaignID, From: *f.From, To: *f.To, Zone: f.Zone, Openings: map[BotOpening]int{}}
-	// By calendar and not by 24 hours: a day of a clock change has 23 or 25.
-	dayOf := map[string]int{}
-	y, m, d := f.From.In(f.Zone).Date()
-	last := f.To.Add(-1).In(f.Zone).Format(time.DateOnly)
-	for day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC); ; day = day.AddDate(0, 0, 1) {
-		date := day.Format(time.DateOnly)
-		dayOf[date] = len(out.Days)
-		out.Days = append(out.Days, ReportDay{Date: date,
+	for _, start := range f.DayStarts() {
+		out.Days = append(out.Days, ReportDay{Date: start.In(f.Zone).Format(time.DateOnly),
 			AttemptsByOutcome: map[Outcome]int{}, AttemptsByLeadIntent: map[LeadIntent]int{}})
-		if date >= last {
-			break
-		}
 	}
 	unanswered, answered := map[UnansweredKey]int{}, map[AnsweredKey]int{}
 	for _, g := range groups {
-		day := out.Days[dayOf[g.Date]]
+		day := out.Days[g.Day]
 		day.AttemptsByOutcome[g.Outcome] += g.N
 		if g.LeadIntent != "" {
 			day.AttemptsByLeadIntent[g.LeadIntent] += g.N

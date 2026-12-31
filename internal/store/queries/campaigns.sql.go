@@ -195,7 +195,7 @@ func (q *Queries) CampaignContactGroups(ctx context.Context, arg CampaignContact
 }
 
 const campaignReportGroups = `-- name: CampaignReportGroups :many
-SELECT to_char(started_at AT TIME ZONE $1::text, 'YYYY-MM-DD')::text AS day,
+SELECT width_bucket(started_at, $1::timestamptz[])::int AS day,
        outcome, lead_intent, hangup_cause, sip_status, ended_by, bot_opening,
        width_bucket(COALESCE(talk_sec, 0), $2::int[])::int AS talk_band,
        count(*)::bigint AS n
@@ -207,16 +207,16 @@ GROUP BY day, outcome, lead_intent, hangup_cause, sip_status, ended_by, bot_open
 `
 
 type CampaignReportGroupsParams struct {
-	TimeZone     string             `json:"timeZone"`
-	BandStarts   []int32            `json:"bandStarts"`
-	CampaignID   uuid.UUID          `json:"campaignId"`
-	StartedFrom  pgtype.Timestamptz `json:"startedFrom"`
-	StartedTo    pgtype.Timestamptz `json:"startedTo"`
-	IsTestNumber *bool              `json:"isTestNumber"`
+	DayStarts    []pgtype.Timestamptz `json:"dayStarts"`
+	BandStarts   []int32              `json:"bandStarts"`
+	CampaignID   uuid.UUID            `json:"campaignId"`
+	StartedFrom  pgtype.Timestamptz   `json:"startedFrom"`
+	StartedTo    pgtype.Timestamptz   `json:"startedTo"`
+	IsTestNumber *bool                `json:"isTestNumber"`
 }
 
 type CampaignReportGroupsRow struct {
-	Day         string  `json:"day"`
+	Day         int32   `json:"day"`
 	Outcome     *string `json:"outcome"`
 	LeadIntent  *string `json:"leadIntent"`
 	HangupCause *string `json:"hangupCause"`
@@ -229,12 +229,14 @@ type CampaignReportGroupsRow struct {
 
 // The report (GET /campaigns/{campaignId}/report): the finished attempts that
 // began in the window, one row per combination of everything it counts by, so
-// every breakdown adds up from one read. The day is the calendar day in the
-// zone given, never the session's. talk_band is the place of the attempt's talk
-// time among the bands' lower ends, from 1 (campaign.TalkBands).
+// every breakdown adds up from one read. day is the place of the attempt's start
+// among the first instants of the window's days (campaign.ReportFilter.DayStarts),
+// and talk_band that of its talk time among the bands' lower ends
+// (campaign.TalkBands), both from 1. No zone is named here: the server's own zone
+// database may not know the deployment's.
 func (q *Queries) CampaignReportGroups(ctx context.Context, arg CampaignReportGroupsParams) ([]CampaignReportGroupsRow, error) {
 	rows, err := q.db.Query(ctx, campaignReportGroups,
-		arg.TimeZone,
+		arg.DayStarts,
 		arg.BandStarts,
 		arg.CampaignID,
 		arg.StartedFrom,

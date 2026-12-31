@@ -193,11 +193,13 @@ GROUP BY outcome;
 
 -- The report (GET /campaigns/{campaignId}/report): the finished attempts that
 -- began in the window, one row per combination of everything it counts by, so
--- every breakdown adds up from one read. The day is the calendar day in the
--- zone given, never the session's. talk_band is the place of the attempt's talk
--- time among the bands' lower ends, from 1 (campaign.TalkBands).
+-- every breakdown adds up from one read. day is the place of the attempt's start
+-- among the first instants of the window's days (campaign.ReportFilter.DayStarts),
+-- and talk_band that of its talk time among the bands' lower ends
+-- (campaign.TalkBands), both from 1. No zone is named here: the server's own zone
+-- database may not know the deployment's.
 -- name: CampaignReportGroups :many
-SELECT to_char(started_at AT TIME ZONE sqlc.arg('time_zone')::text, 'YYYY-MM-DD')::text AS day,
+SELECT width_bucket(started_at, sqlc.arg('day_starts')::timestamptz[])::int AS day,
        outcome, lead_intent, hangup_cause, sip_status, ended_by, bot_opening,
        width_bucket(COALESCE(talk_sec, 0), sqlc.arg('band_starts')::int[])::int AS talk_band,
        count(*)::bigint AS n
