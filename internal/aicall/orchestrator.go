@@ -1357,7 +1357,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	node := runtime.Engine().NodeID()
 	var output, moved string
 	isReplayOwed, didDispatch := false, false
-	refusal := o.refusesHangup(event, guard, session.CanAnswerQuietly(), runtime, actions, log)
+	refusal := o.refusesHangup(event, batch, guard, session.CanAnswerQuietly(), runtime, actions, log)
 	var replay *openCut
 	switch {
 	case refusal != refusalNone:

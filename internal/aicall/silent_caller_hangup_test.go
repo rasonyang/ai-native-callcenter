@@ -239,6 +239,28 @@ func TestASilentCallersHangupAfterAnotherToolIsRefused(t *testing.T) {
 	}
 }
 
+// Two hangups in one response are both refused: the first one's refusal asks for
+// no turn of its own, so it does not let the second through.
+func TestASecondHangupOfASilentCallersResponseIsRefused(t *testing.T) {
+	for _, lang := range farewellLangs {
+		t.Run(lang, func(t *testing.T) {
+			r := newSilentRig(t, lang, true, quietConfig())
+			r.started()
+			r.toolCall("fc_1", flow.ToolHangup, declinedHangup)
+			r.toolCall("fc_2", flow.ToolHangup, declinedHangup)
+			r.ended()
+			r.awaitResults(t, 2)
+			r.assertGoesOn(t)
+			if r.refusals() != 2 {
+				t.Errorf("%d refusals, want 2:\n%s", r.refusals(), r.logs.String())
+			}
+			if r.holdsTheFloor() {
+				t.Error("the bot holds the floor after refusals that asked for no turn")
+			}
+		})
+	}
+}
+
 // An acknowledgement said over the bot is no turn of the caller's, but they have
 // spoken: the hangup stands.
 func TestAHangupAfterAnAcknowledgementStands(t *testing.T) {

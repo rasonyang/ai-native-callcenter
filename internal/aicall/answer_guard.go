@@ -282,17 +282,21 @@ func isGoodbye(text string) bool { return hasAnswerFarewell(text) && !endsInQues
 // response said or called before it.
 //
 // The refusal cannot always go without a turn: the model may take a tool result
-// only with one, another tool call of the response may ask for one, or the
-// response may have ended before the call arrived. Two hangups run there as they
-// did before the rule: one whose response has said goodbye, since a turn would
-// reopen the call, and one that repeats a refused hangup before the next
-// NO_INPUT, since every refusal would bring the next.
-func (g *answerGuard) refusesCallerSilent(event Event, canAnswerQuietly bool, log *slog.Logger) guardRefusal {
+// only with one, another tool call of the response may ask for one (an earlier
+// hangup refused here asks for none), or the response may have ended before the
+// call arrived. Two hangups run there as they did before the rule: one whose
+// response has said goodbye, since a turn would reopen the call, and one that
+// repeats a refused hangup before the next NO_INPUT, since every refusal would
+// bring the next.
+func (g *answerGuard) refusesCallerSilent(event Event, batch *toolBatch, canAnswerQuietly bool,
+	log *slog.Logger) guardRefusal {
+
 	reason := flow.ParseHangupReason(event.ToolArgs)
 	if !g.hasHeardSilence || g.hasCallerActed || !strings.HasPrefix(reason, "CALLER_") {
 		return refusalNone
 	}
-	isTurnUnavoidable := !canAnswerQuietly || event.soFar.priorCalls > 0 || event.isLate
+	hasOtherCall := event.soFar.priorCalls > 0 && !batch.isOnlyCallerSilentRefusals()
+	isTurnUnavoidable := !canAnswerQuietly || hasOtherCall || event.isLate
 	if isTurnUnavoidable && (g.isSilenceRefused || isGoodbye(strings.TrimSpace(event.soFar.text))) {
 		log.Info("a hangup with a caller's reason on a silent call; its refusal needs a turn, "+
 			"letting it through", "reason", reason, "turn", event.Turn, "isRepeat", g.isSilenceRefused,
@@ -316,15 +320,15 @@ func (g *answerGuard) refusesCallerSilent(event Event, canAnswerQuietly bool, lo
 // spot; the runtime still judges the reason, FLOW_INSTRUCTED included). On a
 // call that has only been silent it also refuses every CALLER_* reason
 // (refusesCallerSilent, #1186).
-func (o *Orchestrator) refusesHangup(event Event, guard *answerGuard, canAnswerQuietly bool,
-	runtime *flow.Runtime, actions *callActions, log *slog.Logger) guardRefusal {
+func (o *Orchestrator) refusesHangup(event Event, batch *toolBatch, guard *answerGuard,
+	canAnswerQuietly bool, runtime *flow.Runtime, actions *callActions, log *slog.Logger) guardRefusal {
 
 	if event.ToolName != flow.ToolHangup || !runtime.IsToolAllowed(flow.ToolHangup) ||
 		actions.isArmed() || actions.isEndingDecided() || actions.isSettlingHandover() ||
 		runtime.Engine().IsTerminal() {
 		return refusalNone
 	}
-	if refusal := guard.refusesCallerSilent(event, canAnswerQuietly, log); refusal != refusalNone {
+	if refusal := guard.refusesCallerSilent(event, batch, canAnswerQuietly, log); refusal != refusalNone {
 		return refusal
 	}
 	soFar := event.soFar
