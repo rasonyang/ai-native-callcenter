@@ -7,6 +7,7 @@ import { CampaignFormView } from '@/components/campaign-form'
 import { CampaignImportDialog } from '@/components/campaign-import'
 import { CampaignLeads } from '@/components/campaign-leads'
 import { CampaignOutcomes } from '@/components/campaign-outcomes'
+import { CampaignReport } from '@/components/campaign-report'
 import { CampaignState } from '@/components/campaign-state'
 import { ConfirmAction } from '@/components/confirm-action'
 import { KpiCard } from '@/components/kpi-card'
@@ -32,7 +33,8 @@ import { formatDuration } from '@/lib/ledger'
 
 /**
  * One campaign: its state and counters (live), its settings, its contacts,
- * the leads it produced, every attempt it made and what they came to.
+ * the leads it produced, every attempt it made, what they came
+ * to and where they were lost.
  */
 export const Route = createFileRoute('/_app/admin/campaigns/$campaignId')({
   beforeLoad: ({ context }) => requireRole(context.user, 'ADMIN', 'SUPERVISOR'),
@@ -42,7 +44,7 @@ export const Route = createFileRoute('/_app/admin/campaigns/$campaignId')({
 
 const PAGE_SIZE = 50
 
-const CAMPAIGN_TABS = ['contacts', 'leads', 'attempts', 'outcomes', 'settings'] as const
+const CAMPAIGN_TABS = ['contacts', 'leads', 'attempts', 'outcomes', 'report', 'settings'] as const
 type CampaignTab = (typeof CAMPAIGN_TABS)[number]
 
 /**
@@ -266,6 +268,7 @@ function CampaignDetail() {
           <TabsTrigger value="leads">{t('campaign.tabs.leads')}</TabsTrigger>
           <TabsTrigger value="attempts">{t('campaign.tabs.attempts')}</TabsTrigger>
           <TabsTrigger value="outcomes">{t('campaign.tabs.outcomes')}</TabsTrigger>
+          <TabsTrigger value="report">{t('campaign.tabs.report')}</TabsTrigger>
           <TabsTrigger value="settings">{t('campaign.tabs.settings')}</TabsTrigger>
         </TabsList>
         <TabsContent value="contacts" className="pt-4">
@@ -285,6 +288,9 @@ function CampaignDetail() {
         </TabsContent>
         <TabsContent value="outcomes" className="pt-4">
           <CampaignOutcomes campaign={data} />
+        </TabsContent>
+        <TabsContent value="report" className="pt-4">
+          <CampaignReport campaign={data} />
         </TabsContent>
         <TabsContent value="settings" className="pt-4">
           <SettingsTab key={data.id} campaign={data} />

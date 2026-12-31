@@ -184,7 +184,9 @@
       "UNKNOWN_STRATEGY": "请选择列出的策略之一。",
       "USERNAME_CHARSET": "只能是字母、数字、点、下划线和连字符。",
       "USER_NOT_FOUND": "该账号不存在。",
-      "WEEKDAY_RANGE": "星期只能是 0 到 6。"
+      "WEEKDAY_RANGE": "星期只能是 0 到 6。",
+      "WINDOW_EMPTY": "开始日期不能晚于结束日期。",
+      "WINDOW_TOO_LONG": "报表最多覆盖 92 天。"
     }
   },
   "availability": {
@@ -1094,6 +1096,7 @@
       "leads": "线索",
       "attempts": "呼叫记录",
       "outcomes": "结果统计",
+      "report": "报表",
       "settings": "设置"
     },
     "number": "号码",
@@ -1198,6 +1201,55 @@
       "callbackStatus": "状态",
       "callbackCount": "回访",
       "total": "合计"
+    },
+    "report": {
+      "range": "日期",
+      "last7": "7 天",
+      "last30": "30 天",
+      "firstDay": "开始日期",
+      "lastDay": "结束日期",
+      "zone": "按 {{zone}} 时区",
+      "byDay": "按天",
+      "day": "日期",
+      "attempts": "呼叫次数",
+      "answeredBy": {
+        "ANSWERED": "真人接听",
+        "MACHINE_ANSWERED": "机器接听",
+        "BOT_FAILED": "机器人失败",
+        "OVERFLOW": "容量不足"
+      },
+      "leads": {
+        "HIGH": "高意向",
+        "MEDIUM": "中意向",
+        "LOW": "低意向",
+        "NONE": "无意向",
+        "DO_NOT_CALL": "免打扰"
+      },
+      "byDayNote": "真人接听：平台判断为由人接听的呼叫。机器人失败和容量不足是本平台自身的原因。高意向到免打扰：通话中记录的意向。呼叫次数包含所有已结束的呼叫，未接通的也计入。",
+      "unanswered": "未接通",
+      "cause": "原因",
+      "sipStatus": "SIP",
+      "count": "呼叫次数",
+      "noneRecorded": "无记录",
+      "answered": "已接通：通话时长与挂断方",
+      "talkTime": "通话时长",
+      "band": "{{min}}–{{max}} 秒",
+      "bandOpen": "{{min}} 秒及以上",
+      "PEER": "对方",
+      "PLATFORM": "本平台",
+      "unknown": "未知",
+      "answeredNote": "对方：被叫本人，或中间的运营商。",
+      "openings": "真人接听的呼叫：开场白",
+      "opening": "开场白",
+      "openingStates": {
+        "HEARD": "听完",
+        "LEFT_DURING": "没听完通话就结束",
+        "SPOKEN_OVER": "被打断，但通话继续",
+        "NO_OPENING": "流程没有开场白",
+        "unknown": "未知"
+      },
+      "openingsNote": "未知：平台没有留下记录，例如此报表上线之前的呼叫。",
+      "none": "所选日期内没有。"
     },
     "weekdays": {
       "MON": "周一",

@@ -31,6 +31,7 @@ export type CampaignLeadIntent = components['schemas']['CampaignLeadIntent']
 export type CampaignOutcome = components['schemas']['CampaignOutcome']
 export type CampaignAttempt = components['schemas']['CampaignAttempt']
 export type CampaignOutcomeSummary = components['schemas']['CampaignOutcomeSummary']
+export type CampaignReport = components['schemas']['CampaignReport']
 export type CampaignOutcomeCount = components['schemas']['CampaignOutcomeCount']
 export type CampaignLeadIntentCount = components['schemas']['CampaignLeadIntentCount']
 export type CampaignCallbackStatusCount = components['schemas']['CampaignCallbackStatusCount']
@@ -149,6 +150,12 @@ export interface SummaryFilter {
   isTestNumber?: boolean
 }
 
+/** The report's window, two RFC 3339 instants; without them, the last seven days. */
+export interface ReportFilter extends SummaryFilter {
+  from?: string
+  to?: string
+}
+
 export const campaignApi = {
   list: (filter: CampaignFilter) =>
     request<components['schemas']['CampaignList']>(`/campaigns${query({ ...filter })}`),
@@ -179,6 +186,8 @@ export const campaignApi = {
     ),
   outcomeSummary: (id: string, filter: SummaryFilter = {}) =>
     request<CampaignOutcomeSummary>(`/campaigns/${id}/outcome-summary${query({ ...filter })}`),
+  report: (id: string, filter: ReportFilter = {}) =>
+    request<CampaignReport>(`/campaigns/${id}/report${query({ ...filter })}`),
 }
 
 // --- Cache keys and queries -------------------------------------------------
@@ -290,6 +299,25 @@ export function useCampaignOutcomeSummary(id: string, filter: SummaryFilter = {}
     queryFn: () => campaignApi.outcomeSummary(id, filter),
     // Toggling the filter keeps the old counts on screen until the new ones arrive.
     placeholderData: keepPreviousData,
+  })
+}
+
+/** How often a report on screen is read again. */
+const REPORT_REFRESH_MS = 60_000
+
+/**
+ * Where the campaign's calls were lost over a window. The server counts the
+ * window's attempts on every read, so a running campaign's counters, which move
+ * every second, do not refetch it (applyCampaignUpdated leaves its key alone):
+ * it is read when opened or asked for another window, and once a minute while
+ * it is on screen.
+ */
+export function useCampaignReport(id: string, filter: ReportFilter) {
+  return useQuery({
+    queryKey: ['campaigns', 'report', id, filter],
+    queryFn: () => campaignApi.report(id, filter),
+    placeholderData: keepPreviousData,
+    refetchInterval: REPORT_REFRESH_MS,
   })
 }
 

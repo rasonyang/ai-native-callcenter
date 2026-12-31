@@ -184,7 +184,9 @@
       "UNKNOWN_STRATEGY": "Pick one of the listed strategies.",
       "USERNAME_CHARSET": "Letters, digits, dot, underscore and hyphen.",
       "USER_NOT_FOUND": "That account does not exist.",
-      "WEEKDAY_RANGE": "Weekday must be 0 to 6."
+      "WEEKDAY_RANGE": "Weekday must be 0 to 6.",
+      "WINDOW_EMPTY": "The first day must not be after the last.",
+      "WINDOW_TOO_LONG": "A report covers at most 92 days."
     }
   },
   "availability": {
@@ -1101,6 +1103,7 @@
       "leads": "Leads",
       "attempts": "Attempts",
       "outcomes": "Outcomes",
+      "report": "Report",
       "settings": "Settings"
     },
     "number": "Number",
@@ -1205,6 +1208,55 @@
       "callbackStatus": "Status",
       "callbackCount": "Callbacks",
       "total": "Total"
+    },
+    "report": {
+      "range": "Days",
+      "last7": "7 days",
+      "last30": "30 days",
+      "firstDay": "First day",
+      "lastDay": "Last day",
+      "zone": "in {{zone}} time",
+      "byDay": "By day",
+      "day": "Day",
+      "attempts": "Attempts",
+      "answeredBy": {
+        "ANSWERED": "Person",
+        "MACHINE_ANSWERED": "Machine",
+        "BOT_FAILED": "Bot failed",
+        "OVERFLOW": "Dropped"
+      },
+      "leads": {
+        "HIGH": "High",
+        "MEDIUM": "Medium",
+        "LOW": "Low",
+        "NONE": "None",
+        "DO_NOT_CALL": "Do not call"
+      },
+      "byDayNote": "Person: answered by a person, as far as the platform can tell. Bot failed and Dropped (no capacity) are this platform's own failures. High to Do not call: the interest the calls recorded. Attempts counts every finished attempt, the unanswered ones too.",
+      "unanswered": "Not answered",
+      "cause": "Cause",
+      "sipStatus": "SIP",
+      "count": "Attempts",
+      "noneRecorded": "Not recorded",
+      "answered": "Answered: how long, and who hung up",
+      "talkTime": "Talk time",
+      "band": "{{min}}–{{max}} s",
+      "bandOpen": "{{min}} s or more",
+      "PEER": "Other side",
+      "PLATFORM": "Platform",
+      "unknown": "Not known",
+      "answeredNote": "Other side: the person called, or the carrier in between.",
+      "openings": "The opening line, on calls a person answered",
+      "opening": "Opening line",
+      "openingStates": {
+        "HEARD": "Heard to the end",
+        "LEFT_DURING": "Call ended during it",
+        "SPOKEN_OVER": "Talked over, and the call went on",
+        "NO_OPENING": "The flow has none",
+        "unknown": "Not known"
+      },
+      "openingsNote": "Not known: the platform kept no record of it, as for calls made before this report existed.",
+      "none": "None in these days."
     },
     "weekdays": {
       "MON": "Mon",

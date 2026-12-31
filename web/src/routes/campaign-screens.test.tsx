@@ -432,6 +432,7 @@ describe('reading the campaign page address', () => {
     // A filter the open tab does not have is dropped.
     [{ tab: 'attempts', status: 'DONE', intent: 'LOW', outcome: 'BUSY' }, { tab: 'attempts', outcome: 'BUSY' }],
     [{ tab: 'outcomes', outcome: 'BUSY', page: 3 }, { tab: 'outcomes' }],
+    [{ tab: 'report', outcome: 'BUSY', page: 3 }, { tab: 'report' }],
     [{ tab: 'settings' }, { tab: 'settings' }],
     [{ tab: 'Leads', status: 'done', intent: 7, outcome: null }, {}],
     [{ page: 0 }, {}],
