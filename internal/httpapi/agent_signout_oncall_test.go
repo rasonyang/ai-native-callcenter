@@ -30,13 +30,13 @@ import (
 // request here goes through the real routing tree and a real database, and every
 // leg through the real Coordinator. Needs AICC_TEST_DATABASE_URL.
 
-// monitorRecorder is call control that remembers which phones had a monitoring
-// leg ended. The calls of an agent are the real coordinator's.
+// monitorRecorder is call control that remembers whose monitoring was ended. The
+// calls of an agent and the monitoring are the real coordinator's.
 type monitorRecorder struct {
 	stubCalls
 	coord *telephony.Coordinator
 	mu    sync.Mutex
-	ended []string
+	ended []uuid.UUID
 }
 
 func (m *monitorRecorder) CallsForAgent(agentID uuid.UUID) []telephony.Snapshot {
@@ -47,13 +47,22 @@ func (m *monitorRecorder) CheckLegs(ctx context.Context, agentID uuid.UUID) {
 	m.coord.CheckLegs(ctx, agentID)
 }
 
-func (m *monitorRecorder) EndMonitoring(_ context.Context, extension string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.ended = append(m.ended, extension)
+func (m *monitorRecorder) Monitor(ctx context.Context, callID, agentID, supervisorID uuid.UUID, extension, mode string) error {
+	return m.coord.Monitor(ctx, callID, agentID, supervisorID, extension, mode)
 }
 
-func (m *monitorRecorder) phones() []string {
+func (m *monitorRecorder) Monitoring(supervisorID uuid.UUID) (telephony.Monitoring, bool) {
+	return m.coord.Monitoring(supervisorID)
+}
+
+func (m *monitorRecorder) EndMonitoring(ctx context.Context, supervisorID uuid.UUID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ended = append(m.ended, supervisorID)
+	m.coord.EndMonitoring(ctx, supervisorID)
+}
+
+func (m *monitorRecorder) people() []uuid.UUID {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.ended)
@@ -68,7 +77,7 @@ type signOutFloor struct {
 	registry    *telephony.Registry
 	stream      *streamRecorder
 	monitoring  *monitorRecorder
-	sw          *floorSwitch
+	sw          *legSwitch
 	wei, maria  seeded
 	admin       string
 	supervisor  seeded
@@ -89,7 +98,7 @@ func newSignOutFloor(t *testing.T) *signOutFloor {
 	creatingSignOutFloor.Lock()
 	defer creatingSignOutFloor.Unlock()
 	ctx := context.Background()
-	out := &signOutFloor{stream: &streamRecorder{}, monitoring: &monitorRecorder{}, sw: &floorSwitch{}}
+	out := &signOutFloor{stream: &streamRecorder{}, monitoring: &monitorRecorder{}, sw: &legSwitch{floorSwitch: &floorSwitch{}}}
 	sw := &logoutSwitchRecorder{}
 	out.fixture = newFixtureWithStore(t, func(st *store.Store, d *Deps) {
 		// The agent service has a pool of its own, so a test can take the
@@ -558,8 +567,118 @@ func TestAMonitoringSupervisorSignsOut(t *testing.T) {
 	if got.status != http.StatusNoContent {
 		t.Fatalf("POST /auth/logout = %d, want 204: %.200s", got.status, got.body)
 	}
-	if ended := f.monitoring.phones(); !slices.Equal(ended, []string{supervisorExt}) {
-		t.Errorf("monitoring ended at %v, want %s", ended, supervisorExt)
+	if ended := f.monitoring.people(); !slices.Equal(ended, []uuid.UUID{f.supervisor.agentID}) {
+		t.Errorf("monitoring ended of %v, want %s", ended, f.supervisor.agentID)
+	}
+}
+
+// legSwitch is floorSwitch that keeps what it was told of monitoring legs.
+type legSwitch struct {
+	*floorSwitch
+	mu   sync.Mutex
+	sent []string
+}
+
+func (s *legSwitch) API(cmd string) (string, error) {
+	s.mu.Lock()
+	s.sent = append(s.sent, cmd)
+	s.mu.Unlock()
+	return s.floorSwitch.API(cmd)
+}
+
+func (s *legSwitch) BgAPI(cmd string) (string, error) {
+	s.mu.Lock()
+	s.sent = append(s.sent, cmd)
+	s.mu.Unlock()
+	return s.floorSwitch.BgAPI(cmd)
+}
+
+// having are the commands sent that hold all of parts.
+func (s *legSwitch) having(parts ...string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(s.sent), func(cmd string) bool {
+		return slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(cmd, part) })
+	})
+}
+
+// The supervisor's phone changed while they monitor from it: bound to another by
+// an administrator, or signed in at that one too. Each way of being signed out
+// ends the leg at the phone it was raised at, once (#1207).
+func TestASignOutEndsTheLegAtTheFormerPhone(t *testing.T) {
+	t.Parallel()
+	const newExt = "1019"
+	outs := map[string]func(f *signOutFloor) reply{
+		"web sign-out": func(f *signOutFloor) reply {
+			return f.do(call{method: http.MethodPost, path: "/auth/logout", cookie: f.supervisor.cookie})
+		},
+		"suspension": func(f *signOutFloor) reply {
+			return f.do(call{method: http.MethodPut, path: "/users/" + f.supervisor.userID.String(), cookie: f.admin,
+				body: map[string]any{"username": "priya", "displayName": "priya", "role": "SUPERVISOR", "status": "SUSPENDED", "locale": "en"}})
+		},
+		"password reset": func(f *signOutFloor) reply {
+			return f.do(call{method: http.MethodPost, path: "/users/" + f.supervisor.userID.String() + "/password", cookie: f.admin,
+				body: map[string]any{"password": "another-correct-horse"}})
+		},
+	}
+	for way, out := range outs {
+		for _, isSignedIn := range []bool{false, true} {
+			name := way + ", bound to another phone"
+			if isSignedIn {
+				name = way + ", signed in at another phone"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				f := newSignOutFloor(t)
+				queueID := f.seedQueue("support", "7001")
+				for _, who := range []seeded{f.wei, f.supervisor} {
+					f.exec(`INSERT INTO queue_agents (queue_id, agent_id) VALUES ($1, $2)`, queueID, who.agentID)
+				}
+				c := f.queueCall(true)
+				if got := f.do(call{method: http.MethodPost, path: "/calls/" + c.id.String() + "/monitor", cookie: f.supervisor.cookie,
+					body: map[string]any{"mode": "BARGE", "agentId": f.wei.agentID.String()}}); got.status != http.StatusAccepted {
+					t.Fatalf("monitor = %d: %.200s", got.status, got.body)
+				}
+				raised := f.sw.having("originate ", "user/"+supervisorExt+"@", "origination_uuid=")
+				if len(raised) != 1 {
+					t.Fatalf("sent %q, want one leg at %s", raised, supervisorExt)
+				}
+				_, rest, _ := strings.Cut(raised[0], "origination_uuid=")
+				leg, _, _ := strings.Cut(rest, ",")
+
+				f.rebind(f.supervisor, newExt)
+				if isSignedIn {
+					f.agentSvc.ObserveDevice(t.Context(), newExt, agents.SignalRegistered)
+					if got := f.do(call{method: http.MethodPost, path: "/agent/login", cookie: f.supervisor.cookie}); got.status != http.StatusOK {
+						t.Fatalf("sign in at %s = %d: %.200s", newExt, got.status, got.body)
+					}
+				}
+				if body := f.presenceBody(f.supervisor.cookie); !strings.Contains(body, `"extensionNumber":"`+newExt+`"`) {
+					t.Fatalf("the supervisor's phone is not %s: %s", newExt, body)
+				}
+
+				if got := out(f); got.status != http.StatusNoContent && got.status != http.StatusOK {
+					t.Fatalf("%s = %d: %.200s", way, got.status, got.body)
+				}
+				if s, ok := f.coord.Monitoring(f.supervisor.agentID); ok {
+					t.Errorf("still shown %+v", s)
+				}
+				waitUntil(t, "a monitoring leg is ended", func() bool { return len(f.sw.having("uuid_kill ")) > 0 })
+				if kills := f.sw.having("uuid_kill "); !slices.Equal(kills, []string{"uuid_kill " + leg + " NORMAL_CLEARING"}) {
+					t.Errorf("sent %q, want one kill, of the leg at %s (%s)", kills, supervisorExt, leg)
+				}
+			})
+		}
+	}
+}
+
+// rebind gives a person another phone, as an administrator does.
+func (f *signOutFloor) rebind(who seeded, extension string) {
+	f.t.Helper()
+	got := f.do(call{method: http.MethodPut, path: "/agents/" + who.agentID.String(), cookie: f.admin,
+		body: map[string]any{"callcenterName": "agent-" + who.name, "defaultExtensionId": f.seedExtension(extension)}})
+	if got.status != http.StatusOK {
+		f.t.Fatalf("bind %s to %s = %d: %.200s", who.name, extension, got.status, got.body)
 	}
 }
 

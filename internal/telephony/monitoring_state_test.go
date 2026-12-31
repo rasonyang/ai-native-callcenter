@@ -123,6 +123,20 @@ func (m *monitorRig) leave() {
 	}
 }
 
+// signOut signs the supervisor out, and lets the kill go that it leaves to a
+// timer.
+func (m *monitorRig) signOut() {
+	m.t.Helper()
+	n := len(m.pauses)
+	m.c.EndMonitoring(m.t.Context(), m.supervisorID)
+	if len(m.pauses) > n && m.pauses[len(m.pauses)-1] == 0 {
+		last := len(m.pending) - 1
+		kill := m.pending[last]
+		m.pending = m.pending[:last]
+		kill()
+	}
+}
+
 func TestTheSupervisorIsShownConnectingThenUp(t *testing.T) {
 	m := newMonitorRig(t)
 	m.wantShown("NONE")
@@ -441,7 +455,7 @@ func TestAnUnconfirmedLegThatIsReplacedOrLeftIsEndedWhenItComesUp(t *testing.T) 
 	}{
 		"another mode": {func(m *monitorRig) { m.monitor("LISTEN") }, "CONNECTING LISTEN"},
 		"a leave":      {func(m *monitorRig) { m.leave() }, "FAILED BARGE NOT_SENT"},
-		"a sign-out":   {func(m *monitorRig) { m.c.EndMonitoring(m.t.Context(), "1099") }, "NONE"},
+		"a sign-out":   {func(m *monitorRig) { m.signOut() }, "NONE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMonitorRig(t)
@@ -810,9 +824,9 @@ func TestLeavingDoesNotTouchAnotherSupervisor(t *testing.T) {
 	m.wantTold("CONNECTING BARGE", "UP BARGE", "NONE")
 }
 
-// Signing out, a suspension and a password reset end the leg by its phone
-// (#203), and the state goes with it: a leg that is up, one still asked for and
-// a failure.
+// Signing out, a suspension and a password reset end the leg by its person
+// (#203, #1207), and the state goes with it: a leg that is up, one still asked
+// for and a failure.
 func TestEndMonitoringEndsTheState(t *testing.T) {
 	for name, before := range map[string]func(*monitorRig){
 		"up":         func(m *monitorRig) { m.up("LISTEN") },
@@ -822,11 +836,11 @@ func TestEndMonitoringEndsTheState(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := newMonitorRig(t)
 			before(m)
-			m.c.EndMonitoring(t.Context(), "1001") // somebody else's phone
+			m.c.EndMonitoring(t.Context(), m.agentID) // somebody else
 			if s, ok := m.c.Monitoring(m.supervisorID); !ok {
-				t.Fatalf("another phone's sign-out took the state: %+v", s)
+				t.Fatalf("another person's sign-out took the state: %+v", s)
 			}
-			m.c.EndMonitoring(t.Context(), "1099")
+			m.signOut()
 			m.endPauses()
 			m.wantShown("NONE")
 		})
@@ -978,7 +992,7 @@ func TestALegGivenUpBeforeItsResultIsEndedWhenItComesUp(t *testing.T) {
 	}
 	givenUp := map[string]func(m *monitorRig){
 		"left":       func(m *monitorRig) { m.leave() },
-		"signed out": func(m *monitorRig) { m.c.EndMonitoring(m.t.Context(), "1099") },
+		"signed out": func(m *monitorRig) { m.signOut() },
 		"missed by a read": func(m *monitorRig) {
 			m.c.checkMonitoring(m.t.Context(), m.supervisorID)
 			endNew(m, 0)
@@ -1362,5 +1376,452 @@ func TestALostEventIsRepairedByAsking(t *testing.T) {
 		m.c.checkMonitoring(t.Context(), m.supervisorID)
 		m.endPauses()
 		m.wantTold("CONNECTING LISTEN", "UP LISTEN", "CHANGING WHISPER")
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Signing out (#1207): the leg is the person's, and it is ended also when the
+// switch could not be told at once.
+// ---------------------------------------------------------------------------
+
+// playedSwitch is a switch that has monitoring legs until it runs their kill,
+// behind a link that can be down.
+type playedSwitch struct {
+	m       *monitorRig
+	legs    map[string]map[string]string // the dumps, by leg
+	killed  []string                     // the kills it ran
+	isCut   bool                         // its listing ends before the legs
+	unheard string                       // the start of a command it does not answer
+}
+
+func (m *monitorRig) play() *playedSwitch {
+	sw := &playedSwitch{m: m, legs: map[string]map[string]string{}}
+	sw.linkUp()
+	return sw
+}
+
+// has puts a leg on the switch, at a phone.
+func (sw *playedSwitch) has(legID, extension string, extra map[string]string) {
+	d := observerDump(sw.m, legID, extra)
+	d["variable_dialed_user"], d["Caller-Destination-Number"] = extension, extension
+	sw.legs[legID] = d
+}
+
+func (sw *playedSwitch) linkDown() {
+	sw.m.cmd.err = esl.ErrDown
+	sw.m.cmd.replyFor = nil
+}
+
+func (sw *playedSwitch) linkUp() {
+	sw.m.cmd.err = nil
+	sw.m.cmd.replyFor = func(cmd string) (string, error) {
+		if sw.unheard != "" && strings.HasPrefix(cmd, sw.unheard) {
+			return "", esl.ErrTimeout
+		}
+		if rest, isKill := strings.CutPrefix(cmd, "uuid_kill "); isKill {
+			id, _, _ := strings.Cut(rest, " ")
+			if sw.legs[id] == nil {
+				return "-ERR No such channel!", nil
+			}
+			delete(sw.legs, id)
+			sw.killed = append(sw.killed, id)
+			return "+OK", nil
+		}
+		if sw.isCut && cmd == "show channels as json" {
+			return `{"rows":[{"uuid":"` + sw.m.chans[0] + `","callstate":"ACTIVE"}`, nil
+		}
+		// switchHolds answers the rest for the legs there are now.
+		held := sw.m.cmd.replyFor
+		defer func() { sw.m.cmd.replyFor = held }()
+		sw.m.switchHolds(slices.Collect(maps.Values(sw.legs))...)
+		return sw.m.cmd.replyFor(cmd)
+	}
+}
+
+func (sw *playedSwitch) wantKilled(want ...string) {
+	sw.m.t.Helper()
+	if !slices.Equal(sw.killed, want) {
+		sw.m.t.Errorf("the switch ended the legs %q, want %q", sw.killed, want)
+	}
+}
+
+func (m *monitorRig) wantRemembered(want int) {
+	m.t.Helper()
+	if n := len(m.c.releasedLegs); n != want {
+		m.t.Errorf("%d legs are remembered, want %d", n, want)
+	}
+}
+
+// upAt is a mode that is up at a phone, on the switch too.
+func (sw *playedSwitch) upAt(extension, mode string) (legID string) {
+	m := sw.m
+	m.t.Helper()
+	if err := m.c.Monitor(m.t.Context(), m.callID, m.agentID, m.supervisorID, extension, mode); err != nil {
+		m.t.Fatal(err)
+	}
+	sw.has(m.leg(), extension, map[string]string{"variable_aicc_observer": mode})
+	m.answer("+OK\n")
+	return m.leg()
+}
+
+func TestSigningOutDoesNotWaitForTheSwitch(t *testing.T) {
+	m := newListedRig(t)
+	sw := m.play()
+	leg := sw.upAt("1099", "BARGE")
+	mark := len(m.cmd.sent)
+	m.c.EndMonitoring(t.Context(), m.supervisorID)
+	m.wantShown("NONE")
+	if sent := m.cmd.sent[mark:]; len(sent) != 0 {
+		t.Errorf("sent %q before the sign-out returned", sent)
+	}
+	m.endPauses()
+	sw.wantKilled(leg)
+}
+
+// The link is down at the sign-out.
+func TestALegTheSwitchWasNotToldToEndIsEndedAtTheReconnect(t *testing.T) {
+	for _, mode := range []string{"LISTEN", "WHISPER", "BARGE"} {
+		t.Run(mode, func(t *testing.T) {
+			m := newListedRig(t)
+			sw := m.play()
+			leg := sw.upAt("1099", mode)
+			sw.linkDown()
+			m.signOut()
+			sw.linkUp()
+			m.reconnect()
+			m.reconnect()
+			sw.wantKilled(leg)
+			m.wantTold("CONNECTING "+mode, "UP "+mode, "NONE")
+			m.wantRemembered(0)
+		})
+	}
+	for name, tc := range map[string]struct {
+		run    func(m *monitorRig, sw *playedSwitch, leg string)
+		isGone bool
+	}{
+		"the leg ended meanwhile": {func(m *monitorRig, sw *playedSwitch, leg string) {
+			delete(sw.legs, leg)
+			sw.linkUp()
+			m.reconnect()
+		}, true},
+		"an incomplete listing proves nothing": {func(m *monitorRig, sw *playedSwitch, leg string) {
+			sw.isCut = true
+			sw.linkUp()
+			m.reconnect()
+			m.wantRemembered(1)
+			sw.isCut = false
+			m.reconnect()
+		}, false},
+		"the link is lost again before the kill": {func(m *monitorRig, sw *playedSwitch, leg string) {
+			sw.linkUp()
+			if _, err := m.c.AdoptLiveChannels(m.t.Context()); err != nil {
+				m.t.Fatal(err)
+			}
+			sw.linkDown()
+			m.endPauses()
+			sw.linkUp()
+			m.reconnect()
+		}, false},
+		// The kill runs after the second pass has read the leg.
+		"a second pass during the kill": {func(m *monitorRig, sw *playedSwitch, leg string) {
+			sw.linkUp()
+			if _, err := m.c.AdoptLiveChannels(m.t.Context()); err != nil {
+				m.t.Fatal(err)
+			}
+			m.during("uuid_dump "+m.chans[1], func() {
+				if m.legIsRead(leg) {
+					m.endPauses()
+				}
+			})
+			m.reconnect()
+		}, false},
+		// Each has left a kill to a timer.
+		"two passes before the kill": {func(m *monitorRig, sw *playedSwitch, leg string) {
+			sw.linkUp()
+			for range 2 {
+				if _, err := m.c.AdoptLiveChannels(m.t.Context()); err != nil {
+					m.t.Fatal(err)
+				}
+			}
+			mark := len(m.cmd.sent)
+			m.endPauses()
+			if n := m.count(mark, "uuid_kill "); n != 1 {
+				m.t.Errorf("%d kills were sent, want one", n)
+			}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newListedRig(t)
+			sw := m.play()
+			leg := sw.upAt("1099", "BARGE")
+			sw.linkDown()
+			m.signOut()
+			tc.run(m, sw, leg)
+			if tc.isGone {
+				sw.wantKilled()
+			} else {
+				sw.wantKilled(leg)
+			}
+			m.wantTold("CONNECTING BARGE", "UP BARGE", "NONE")
+			m.wantRemembered(0)
+		})
+	}
+}
+
+// The leg comes up after the listing was taken, so that it is not in it proves
+// nothing, and then the link drops again.
+func TestALegThatCameUpAfterTheListingIsNotForgotten(t *testing.T) {
+	m := newListedRig(t)
+	sw := m.play()
+	leg := ""
+	m.during("show channels", func() {
+		leg = sw.upAt("1099", "BARGE")
+		sw.linkDown()
+		m.signOut()
+	})
+	m.reconnect()
+	sw.linkUp()
+	m.reconnect()
+	sw.wantKilled(leg)
+	m.wantTold("CONNECTING BARGE", "UP BARGE", "NONE")
+	m.wantRemembered(0)
+}
+
+// legIsRead reports whether the last pass has read a leg.
+func (m *monitorRig) legIsRead(legID string) bool {
+	for _, sent := range slices.Backward(m.cmd.sent) {
+		if sent == "show channels as json" {
+			return false
+		}
+		if sent == "uuid_dump "+legID+" json" {
+			return true
+		}
+	}
+	return false
+}
+
+// A leg whose phone still rings, and a link that is down for longer than such a
+// leg is looked for.
+func TestALegStillRingingAtTheSignOutIsEndedAtTheReconnect(t *testing.T) {
+	m := newListedRig(t)
+	sw := m.play()
+	m.monitor("BARGE")
+	sw.linkDown()
+	m.signOut()
+	m.endPauses()
+	sw.has(m.leg(), "1099", nil)
+	sw.linkUp()
+	m.reconnect()
+	sw.wantKilled(m.leg())
+	m.wantTold("CONNECTING BARGE", "NONE")
+	m.wantRemembered(0)
+}
+
+// The originate can still make the channel after a listing that lacks it, and
+// after that nothing but its result tells of the leg.
+func TestALegWhoseChannelIsStillToBeMadeOutlivesAListing(t *testing.T) {
+	m := newListedRig(t)
+	sw := m.play()
+	m.monitor("BARGE")
+	m.signOut() // the switch has no channel to end yet
+	if _, err := m.c.AdoptLiveChannels(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range len(m.pending) { // the first look and what the pass left
+		m.endPause()
+	}
+	sw.has(m.leg(), "1099", nil)
+	m.answer("+OK\n")
+	m.endPauses()
+	sw.wantKilled(m.leg())
+	m.wantShown("NONE")
+
+	// One whose result never comes is forgotten once it is no longer looked for.
+	m.monitor("LISTEN")
+	m.signOut()
+	m.endPauses()
+	m.wantRemembered(1)
+	m.reconnect()
+	m.wantRemembered(0)
+}
+
+// The kill was sent and not confirmed, and then the link drops.
+func TestAKillThatWasNotConfirmedBeforeTheLinkDropped(t *testing.T) {
+	for name, isRunLate := range map[string]bool{"it never ran": false, "it ran late": true} {
+		t.Run(name, func(t *testing.T) {
+			m := newListedRig(t)
+			sw := m.play()
+			leg := sw.upAt("1099", "BARGE")
+			sw.unheard = "uuid_kill "
+			m.signOut()
+			sw.unheard = ""
+			sw.linkDown()
+			if isRunLate {
+				delete(sw.legs, leg)
+			}
+			sw.linkUp()
+			mark := len(m.cmd.sent)
+			m.reconnect()
+			want := []string{leg}
+			if isRunLate {
+				want = nil
+			}
+			sw.wantKilled(want...)
+			if n := m.count(mark, "uuid_kill "); n != len(want) {
+				t.Errorf("%d kills were sent after the reconnect, want %d", n, len(want))
+			}
+			m.wantTold("CONNECTING BARGE", "UP BARGE", "NONE")
+			m.wantRemembered(0)
+		})
+	}
+	// The link is down also when EndLeg asks what became of it.
+	t.Run("it never ran, and the check finds no link", func(t *testing.T) {
+		m := newListedRig(t)
+		sw := m.play()
+		leg := sw.upAt("1099", "BARGE")
+		sw.unheard = "uuid_kill "
+		m.signOut()
+		sw.unheard = ""
+		sw.linkDown()
+		m.endPauses()
+		sw.linkUp()
+		m.reconnect()
+		sw.wantKilled(leg)
+		m.wantShown("NONE")
+	})
+}
+
+// What is remembered is the leg, not the person.
+func TestSignedInAgainOnlyTheOldLegIsEnded(t *testing.T) {
+	for _, extension := range []string{"1099", "1100"} {
+		t.Run("at "+extension, func(t *testing.T) {
+			m := newListedRig(t)
+			sw := m.play()
+			old := sw.upAt("1099", "BARGE")
+			sw.linkDown()
+			m.signOut()
+			sw.linkUp()
+			if _, err := m.c.AdoptLiveChannels(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			sw.upAt(extension, "LISTEN") // before the old leg is gone
+			m.endPauses()
+			sw.wantKilled(old)
+			m.reconnect()
+			sw.wantKilled(old)
+			m.wantShown("UP LISTEN")
+			m.wantTold("CONNECTING BARGE", "UP BARGE", "NONE", "CONNECTING LISTEN", "UP LISTEN")
+		})
+	}
+}
+
+func TestSigningOutTouchesNobodyElse(t *testing.T) {
+	// upFor is another supervisor's leg, up at a phone.
+	other := uuid.New()
+	upFor := func(m *monitorRig, sw *playedSwitch, extension string) {
+		if err := m.c.Monitor(m.t.Context(), m.callID, m.agentID, other, extension, "LISTEN"); err != nil {
+			m.t.Fatal(err)
+		}
+		sw.has(m.leg(), extension, map[string]string{"variable_aicc_observer_agent_id": other.String()})
+		m.answer("+OK\n")
+		m.pub.events, m.pub.scopes = nil, nil // told() is about the rig's supervisor
+	}
+	for name, extension := range map[string]string{
+		"another supervisor of the call": "1098", // a control
+		"the phone this person has now":  "1100",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newListedRig(t)
+			sw := m.play()
+			upFor(m, sw, extension)
+			leg := sw.upAt("1099", "BARGE")
+			m.signOut()
+			m.endPauses()
+			sw.wantKilled(leg)
+			if s, ok := m.c.Monitoring(other); !ok || wordOf(s) != "UP LISTEN" {
+				t.Errorf("the other supervisor is shown %+v (%v)", s, ok)
+			}
+		})
+	}
+	// Left by a process that could not end the first leg before it raised the
+	// second: one phone, two legs.
+	t.Run("a leg that took the phone before a restart", func(t *testing.T) {
+		m := newListedRig(t)
+		sw := m.play()
+		mine, theirs := "00000000-0000-7000-8000-000000000001", "00000000-0000-7000-8000-000000000002"
+		sw.has(mine, "1099", nil)
+		m.reconnect()
+		sw.has(theirs, "1099", map[string]string{"variable_aicc_observer_agent_id": other.String()})
+		m.reconnect()
+		m.signOut()
+		m.endPauses()
+		if slices.Contains(sw.killed, theirs) {
+			t.Error("the other supervisor's leg was ended")
+		}
+		if _, ok := m.c.Monitoring(other); !ok {
+			t.Error("the other supervisor is shown nothing")
+		}
+	})
+}
+
+func TestSigningOutWhileSomethingIsUnderWay(t *testing.T) {
+	t.Run("the phone rings", func(t *testing.T) { // a control
+		m := newListedRig(t)
+		sw := m.play()
+		m.monitor("BARGE")
+		sw.has(m.leg(), "1099", map[string]string{"Answer-State": "ringing"})
+		m.signOut()
+		m.answer("-ERR ORIGINATOR_CANCEL\n")
+		m.endPauses()
+		sw.wantKilled(m.leg())
+		m.wantTold("CONNECTING BARGE", "NONE")
+		m.wantRemembered(0)
+	})
+	t.Run("a retry's pause", func(t *testing.T) {
+		m := newListedRig(t)
+		sw := m.play()
+		first := sw.upAt("1099", "LISTEN")
+		m.monitor("BARGE")
+		m.legHangsUp(m.leg(), "USER_BUSY")
+		m.answer("-ERR USER_BUSY\n")
+		mark := len(m.cmd.sent)
+		m.signOut()
+		m.endPauses()
+		if n := m.count(mark, "originate "); n != 0 {
+			t.Errorf("the phone was asked %d times after the sign-out", n)
+		}
+		sw.wantKilled(first)
+		m.wantShown("NONE")
+		m.wantRemembered(0)
+	})
+	t.Run("a mode change", func(t *testing.T) {
+		m := newListedRig(t)
+		sw := m.play()
+		first := sw.upAt("1099", "LISTEN")
+		mark := len(m.cmd.sent)
+		m.during("uuid_kill", m.signOut)
+		m.monitor("BARGE")
+		m.endPauses()
+		if n := m.count(mark, "originate "); n != 0 {
+			t.Errorf("the phone was asked %d times after the sign-out", n)
+		}
+		sw.wantKilled(first)
+		m.wantShown("NONE")
+	})
+	// The change could not be told to the switch either, so the leg before it is
+	// what is still up.
+	t.Run("a mode change with the link down", func(t *testing.T) {
+		m := newListedRig(t)
+		sw := m.play()
+		first := sw.upAt("1099", "BARGE")
+		sw.linkDown()
+		if err := m.c.Monitor(t.Context(), m.callID, m.agentID, m.supervisorID, "1099", "LISTEN"); !errors.Is(err, esl.ErrDown) {
+			t.Fatalf("err = %v, want the link down", err)
+		}
+		m.signOut()
+		sw.linkUp()
+		m.reconnect()
+		sw.wantKilled(first)
+		m.wantTold("CONNECTING BARGE", "UP BARGE", "CHANGING LISTEN", "NONE")
 	})
 }

@@ -467,8 +467,7 @@ func TestSuspendingAnAccountRevokesPhoneCredentialAndFlushesRegistration(t *test
 }
 
 // Case 3 (#913): password reset and suspension follow the exact
-// signAgentOut order — end any monitoring leg at the phone (signed-in seat or
-// bound phone), sign presence out before the flush (preventing a READY agent
+// signAgentOut order — end their monitoring leg, wherever it is, sign presence out before the flush (preventing a READY agent
 // from getting a false DEVICE_LOST), then revoke the SIP session — while
 // leaving any established call the agent is a party to untouched.
 func TestPasswordResetAndSuspensionSignAgentOutInOrderAndLeaveLiveCallsUp(t *testing.T) {
@@ -476,14 +475,14 @@ func TestPasswordResetAndSuspensionSignAgentOutInOrderAndLeaveLiveCallsUp(t *tes
 
 	for _, action := range []string{"password reset", "suspension"} {
 		for _, phone := range []struct {
-			name, signedInAt, bound, wantExt string
+			name, signedInAt, bound string
 		}{
-			{"seated agent", "1008", "1009", "1008"},
-			{"monitoring supervisor never signed in", "", "1009", "1009"},
+			{"seated agent", "1008", "1009"},
+			{"monitoring supervisor never signed in", "", "1009"},
 		} {
 			t.Run(action+"/"+phone.name, func(t *testing.T) {
 				t.Parallel()
-				acct, _ := newTestAgentAccount("mina", auth.StatusActive)
+				acct, agentID := newTestAgentAccount("mina", auth.StatusActive)
 				authDB := &passwordResetDB{}
 				rec := &orderedSignOut{signedInAt: phone.signedInAt, bound: phone.bound}
 				calls := &liveCallRecorder{
@@ -509,7 +508,7 @@ func TestPasswordResetAndSuspensionSignAgentOutInOrderAndLeaveLiveCallsUp(t *tes
 				}
 
 				want := []string{
-					"calls.EndMonitoring:" + phone.wantExt,
+					"calls.EndMonitoring:" + agentID.String(),
 					"agents.Logout",
 					"sipSessions.Revoke",
 				}

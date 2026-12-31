@@ -440,32 +440,32 @@ func TestMonitorLogsARetryTheSwitchDidNotTakeOnce(t *testing.T) {
 	m.wantOneWarning()
 }
 
-// Signing out ends the monitoring leg at the supervisor's phone (#203): the
-// leg remembered there is killed and forgotten. A phone with no leg up gets
-// nothing and nothing is logged above INFO, which is every agent signing out;
-// and the agent's own leg on the call is not a monitoring leg, so ending
-// monitoring at their phone leaves their call alone.
-func TestEndMonitoringEndsTheLegAtThePhone(t *testing.T) {
+// Signing out ends the supervisor's monitoring leg (#203): it is killed and
+// forgotten. Somebody with no leg up gets nothing and nothing is logged above
+// INFO, which is every agent signing out; and the agent's own leg on the call is
+// not a monitoring leg, so ending the agent's monitoring leaves their call alone.
+func TestEndMonitoringEndsThePersonsLeg(t *testing.T) {
 	m := newMonitorRig(t)
-	m.c.EndMonitoring(t.Context(), "1099")
+	m.signOut()
 	if len(m.cmd.sent) != 0 {
-		t.Fatalf("sent %v with no leg up at the phone", m.cmd.sent)
+		t.Fatalf("sent %v with no leg up", m.cmd.sent)
 	}
 
 	m.monitor("LISTEN")
 	m.answer("+OK\n")
 	leg := observerIDOf(t, m.lastOriginate())
 	mark := len(m.cmd.sent)
-	m.c.EndMonitoring(t.Context(), "1099")
+	m.signOut()
 	if want := []string{"uuid_kill " + leg + " NORMAL_CLEARING"}; !slices.Equal(m.cmd.sent[mark:], want) {
 		t.Fatalf("sent %v, want %v", m.cmd.sent[mark:], want)
 	}
 
 	mark = len(m.cmd.sent)
-	m.c.EndMonitoring(t.Context(), "1099")
-	m.c.EndMonitoring(t.Context(), "1001")
+	m.signOut()
+	m.c.EndMonitoring(t.Context(), m.agentID)
+	m.endPauses()
 	if sent := m.cmd.sent[mark:]; len(sent) != 0 {
-		t.Errorf("sent %v: the leg was ended once, and the agent's own call is not the phone's monitoring leg", sent)
+		t.Errorf("sent %v: the leg was ended once, and the agent's own call is not a monitoring leg", sent)
 	}
 	for _, line := range strings.Split(m.log.String(), "\n") {
 		if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") {
@@ -487,7 +487,7 @@ func TestEndMonitoringDropsARetryWaitingForThePhone(t *testing.T) {
 		map[string]string{"variable_aicc_observer": "BARGE"}))
 	mark := len(m.cmd.sent)
 
-	m.c.EndMonitoring(t.Context(), "1099")
+	m.signOut()
 	m.endPause()
 	if sent := m.cmd.sent[mark:]; len(sent) != 0 {
 		t.Errorf("sent %v after the sign-out: the retry still rang the phone", sent)
