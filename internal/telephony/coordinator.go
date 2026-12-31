@@ -1950,6 +1950,10 @@ func (c *Coordinator) EndMonitoring(ctx context.Context, supervisorID uuid.UUID)
 		if legID, _ := c.takeObserver(ctx, o.extension); legID != "" {
 			c.killReleased(ctx, legID)
 		}
+	} else if o.legID != "" && o.state != MonitoringStateFailed && !o.isPausing {
+		// A reconcile found another supervisor's leg at the same phone, which
+		// is held in place of this one. Both are up.
+		c.endSurplusLeg(ctx, o)
 	}
 	c.dropMonitoring(ctx, o)
 }

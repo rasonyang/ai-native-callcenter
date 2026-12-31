@@ -1745,23 +1745,112 @@ func TestSigningOutTouchesNobodyElse(t *testing.T) {
 	}
 	// Left by a process that could not end the first leg before it raised the
 	// second: one phone, two legs.
-	t.Run("a leg that took the phone before a restart", func(t *testing.T) {
-		m := newListedRig(t)
-		sw := m.play()
-		mine, theirs := "00000000-0000-7000-8000-000000000001", "00000000-0000-7000-8000-000000000002"
-		sw.has(mine, "1099", nil)
-		m.reconnect()
-		sw.has(theirs, "1099", map[string]string{"variable_aicc_observer_agent_id": other.String()})
-		m.reconnect()
+	mine, theirs := "00000000-0000-7000-8000-000000000001", "00000000-0000-7000-8000-000000000002"
+	for name, theirLegEnds := range map[string]bool{
+		"a leg that took the phone before a restart": false,
+		"and that has ended since":                   true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newListedRig(t)
+			sw := m.play()
+			sw.has(mine, "1099", nil)
+			m.reconnect()
+			sw.has(theirs, "1099", map[string]string{"variable_aicc_observer_agent_id": other.String()})
+			m.reconnect()
+			if theirLegEnds {
+				delete(sw.legs, theirs)
+				m.legHangsUp(theirs, "NORMAL_CLEARING")
+			}
+			sw.linkDown()
+			m.signOut()
+			sw.linkUp()
+			m.reconnect()
+			sw.wantKilled(mine)
+			m.wantShown("NONE")
+			m.wantRemembered(0)
+			if s, ok := m.c.Monitoring(other); !theirLegEnds && (!ok || wordOf(s) != "UP BARGE") {
+				t.Errorf("the other supervisor is shown %+v (%v)", s, ok)
+			}
+		})
+	}
+}
+
+// A mode change has ended the old leg and not asked the phone yet, and a
+// reconcile finds another supervisor's leg there.
+func TestSigningOutBeforeThePhoneIsAskedEndsNoOtherLeg(t *testing.T) {
+	m := newListedRig(t)
+	sw := m.play()
+	first := sw.upAt("1099", "LISTEN")
+	mark := len(m.cmd.sent)
+	m.during("uuid_kill", func() {
+		sw.has("00000000-0000-7000-8000-000000000002", "1099",
+			map[string]string{"variable_aicc_observer_agent_id": uuid.NewString()})
+		if _, err := m.c.AdoptLiveChannels(t.Context()); err != nil {
+			t.Error(err)
+		}
 		m.signOut()
-		m.endPauses()
-		if slices.Contains(sw.killed, theirs) {
-			t.Error("the other supervisor's leg was ended")
-		}
-		if _, ok := m.c.Monitoring(other); !ok {
-			t.Error("the other supervisor is shown nothing")
-		}
 	})
+	m.monitor("BARGE")
+	m.endPauses()
+	sw.wantKilled(first)
+	if n := m.count(mark, "uuid_kill "); n != 1 {
+		t.Errorf("%d kills were sent, want one", n)
+	}
+	m.wantRemembered(0)
+}
+
+// A process that went away left one supervisor two legs. The first is taken up,
+// and the link drops before the second is ended.
+func TestASurplusLegIsRememberedUntilItHasEnded(t *testing.T) {
+	m := newListedRig(t)
+	sw := m.play()
+	first, second := "00000000-0000-7000-8000-000000000001", "00000000-0000-7000-8000-000000000002"
+	sw.has(first, "1099", nil)
+	m.reconnect()
+	sw.has(second, "1100", nil)
+	if _, err := m.c.AdoptLiveChannels(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sw.linkDown()
+	m.endPauses()
+	m.signOut()
+	sw.linkUp()
+	m.reconnect()
+	slices.Sort(sw.killed)
+	sw.wantKilled(first, second)
+	m.wantTold("UP BARGE", "NONE")
+	m.wantRemembered(0)
+}
+
+// Nothing is up, so there is nothing to tell the switch.
+func TestSigningOutWithNoLegUpSendsNothing(t *testing.T) {
+	for name, cause := range map[string]string{"it failed": "NO_ANSWER", "it is asked again": "USER_BUSY"} {
+		t.Run(name, func(t *testing.T) {
+			m := newListedRig(t)
+			sw := m.play()
+			sw.upAt("1099", "LISTEN")
+			m.monitor("BARGE")
+			m.legHangsUp(m.leg(), cause)
+			m.answer("-ERR " + cause + "\n")
+			mark := len(m.cmd.sent)
+			m.signOut()
+			m.endPauses()
+			if n := m.count(mark, "uuid_kill "); n != 0 {
+				t.Errorf("%d kills were sent, want none", n)
+			}
+			m.wantRemembered(0)
+		})
+	}
+}
+
+// The switch has never made a channel for it, and says so to the kill.
+func TestALegTheSwitchDoesNotHaveIsForgotten(t *testing.T) {
+	m := newListedRig(t)
+	m.play()
+	m.monitor("BARGE")
+	m.answer("-ERR USER_NOT_REGISTERED\n")
+	m.signOut()
+	m.wantRemembered(0)
 }
 
 func TestSigningOutWhileSomethingIsUnderWay(t *testing.T) {

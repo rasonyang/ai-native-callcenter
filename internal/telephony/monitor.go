@@ -290,7 +290,8 @@ func (c *Coordinator) takeObserver(ctx context.Context, extension string) (legID
 
 // observerKiller is the switch as EndLeg uses it on a monitoring leg: a kill
 // the switch has confirmed is the end of the leg, also for a reconcile that
-// read it before.
+// read it before, and one it has no channel for is forgotten, unless its
+// originate may still make it.
 type observerKiller struct {
 	*Adapter
 	c *Coordinator
@@ -298,10 +299,13 @@ type observerKiller struct {
 
 func (k observerKiller) Hangup(channelID, cause string) error {
 	err := k.Adapter.Hangup(channelID, cause)
-	if err == nil {
-		k.c.observerMu.Lock()
-		defer k.c.observerMu.Unlock()
+	k.c.observerMu.Lock()
+	defer k.c.observerMu.Unlock()
+	switch {
+	case err == nil:
 		k.c.talking.hangup(channelID)
+		delete(k.c.releasedLegs, channelID)
+	case isNoSuchChannel(err) && !k.c.releasedLegs[channelID].isLookedFor:
 		delete(k.c.releasedLegs, channelID)
 	}
 	return err
@@ -318,6 +322,13 @@ func (c *Coordinator) killReleased(ctx context.Context, legID string) {
 			c.endObserverLeg(ctx, leg.extension, legID)
 		}
 	})
+}
+
+// endSurplusLeg ends a leg that is not the one held at its phone, remembered as
+// takeObserver remembers one that is. The caller holds observerMu.
+func (c *Coordinator) endSurplusLeg(ctx context.Context, o *observerOriginate) {
+	c.releasedLegs[o.legID] = releasedLeg{extension: o.extension}
+	c.killReleased(ctx, o.legID)
 }
 
 // endReleased looks for a released leg while its originate has not reported,
@@ -505,7 +516,7 @@ func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
 		if known.legID != o.legID || known.isLeaving {
 			// The kill of a leg that was replaced or left did not reach the
 			// switch, or came before it had made the channel.
-			c.afterFunc(0, func() { c.endObserverLeg(ctx, o.extension, o.legID) })
+			c.endSurplusLeg(ctx, o)
 		} else if known.state != MonitoringStateUp && o.state == MonitoringStateUp {
 			delete(c.monitorJobs, known.extension)
 			c.enterMonitoring(ctx, known, MonitoringStateUp, "")
