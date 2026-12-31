@@ -644,7 +644,8 @@ func (r *cutRig) generating(t *testing.T, frames, pending int) (turn int) {
 // turn on its own before it reports the speech (qwen's turn detection, or
 // doubao's bare response.done ahead of its transcription), otherwise the
 // speech comes first and the cancellation confirms it. It waits until the
-// call has counted n interruptions.
+// session has handled both events, so that neither can fall on the next turn,
+// and the call has counted n interruptions.
 func (r *cutRig) cutFrom(t *testing.T, isProviderFirst bool, n int) {
 	t.Helper()
 	cancelled := provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech}
@@ -656,6 +657,10 @@ func (r *cutRig) cutFrom(t *testing.T, isProviderFirst bool, n int) {
 		r.model.events <- speech
 		r.model.events <- cancelled
 	}
+	// Events are handled one at a time, in order: once this one, which does
+	// nothing, has been taken, the two before it are done.
+	r.model.events <- provider.Event{}
+	r.await(t, "both reports of the cut to be handled", func() bool { return len(r.model.events) == 0 })
 	r.await(t, "the cut to be counted", func() bool { return r.interruptions() >= n })
 	r.leg.holdFrames(0)
 }
