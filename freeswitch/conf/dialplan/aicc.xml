@@ -92,21 +92,30 @@
     <!--
       One agent phone calling another.
 
-      The two exports are what the application needs and what the stock rule
+      The three exports are what the application needs and what the stock rule
       never gave it.
+
+      aicc_call_id is the call's identity, on both legs, so an application that
+      restarts during the call adopts it under the id it already published
+      (#1218). A phone's own INVITE carries none, so it is minted here as the
+      aicc_*.lua scripts do; a leg that has one (click-to-dial, a caller
+      transferred to an extension) keeps it, and an empty one counts as none.
+      break="never" lets a leg that has one skip the mint. The export runs
+      either way: an id that is on the leg but not in its export_vars would
+      not reach the second leg.
 
       aicc_parent_channel names the channel this bridge was raised for, so the
       second leg can be recognised as the other half of the first one's call.
-      It cannot be a call id: the caller's CHANNEL_CREATE reaches the
-      application before this dialplan runs, so the caller can never carry its
-      own identity in time — whichever leg the identity is minted on, the other
-      one has already been adopted into a call of its own. A pointer back to
-      the first leg has no such race, and it is the mechanism mod_callcenter
-      already supplies for queue deliveries (cc_member_session_uuid).
+      The call id does not replace it: the caller's CHANNEL_CREATE reaches the
+      application before this dialplan runs, so the caller is first adopted
+      into a provisional call. The pointer says which leg that was, so it moves
+      to the minted id as the second leg is created, and it is the mechanism
+      mod_callcenter already supplies for queue deliveries
+      (cc_member_session_uuid).
       export puts the value on both legs; the leg that names itself is the
       caller, which is how they are told apart.
 
-      Without it the second leg is adopted into a provisional call of its own,
+      Without it the second leg is adopted before the caller's has moved,
       becomes that call's first party, and is therefore rendered ORIGINATOR and
       DIALING — the agent being rung is shown dialling the person calling them.
 
@@ -134,7 +143,12 @@
       agent works at — which leaves the bridge string exactly as it was.
     -->
     <extension name="aicc_internal">
+      <condition field="destination_number" expression="^10[0-9][0-9]$" break="on-false"/>
+      <condition field="${aicc_call_id}" expression="^$" break="never">
+        <action application="set" data="aicc_call_id=${create_uuid()}"/>
+      </condition>
       <condition field="destination_number" expression="^(10[0-9][0-9])$">
+        <action application="export" data="aicc_call_id=${aicc_call_id}"/>
         <action application="lua" data="aicc_track.lua $1"/>
         <action application="export" data="aicc_parent_channel=${uuid}"/>
         <action application="export" data="aicc_call_type=INTERNAL"/>
