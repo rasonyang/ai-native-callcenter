@@ -274,6 +274,21 @@ func TestEavesdropModes(t *testing.T) {
 			if !strings.Contains(c.last(), "sip_auto_answer=true") {
 				t.Error("a supervisor's own phone must answer without them picking up")
 			}
+			// The switch does not resample the agent's audio for a supervisor
+			// at a higher rate. One codec: a comma would end the variable.
+			block, _, _ := strings.Cut(strings.TrimPrefix(c.last(), "originate {"), "}")
+			var pins []string
+			for _, pair := range strings.Split(block, ",") {
+				if !strings.Contains(pair, "=") {
+					t.Errorf("%q in the block is no variable: %q", pair, c.last())
+				}
+				if strings.HasPrefix(pair, "absolute_codec_string=") {
+					pins = append(pins, pair)
+				}
+			}
+			if !slices.Equal(pins, []string{"absolute_codec_string=PCMU"}) || strings.Count(c.last(), "absolute_codec_string") != 1 {
+				t.Errorf("the supervisor's leg must be pinned to PCMU once, inside the block: %q", c.last())
+			}
 		})
 	}
 }
