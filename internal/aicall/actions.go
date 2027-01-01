@@ -140,6 +140,12 @@ type callActions struct {
 	// words of the turns after the arming one are compared with it (onTurnDone,
 	// #262).
 	closingLine string
+	// clip is the recording the closing line was played from, nil when the model
+	// said it (useClip, #382).
+	clip *lineClip
+	// doneAnswered is the caller utterance the latest finished turn was made
+	// for, whether or not that turn counts as its answer (answeredThrough).
+	doneAnswered int
 	// said holds the words the model has spoken, by turn, in the turns after
 	// the arming one while the line is owed (onBotSaid). A turn's entry is
 	// consumed when the turn finishes.
@@ -899,6 +905,7 @@ func (a *callActions) armAs(_ context.Context, isTransfer bool, action func()) {
 	a.isHangupRefused = false
 	a.isLineOwed = false
 	a.closingLine = ""
+	a.clip = nil
 	a.said = nil
 	a.isLineAskedAgain = false
 	a.notLineThrough = 0
@@ -1126,7 +1133,7 @@ func (a *callActions) refuseHangupWhileLineOwed() bool {
 	hasSpoken, isSpeaking := a.session.audioSince(armedInTurn)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.armed == nil || !a.isLineOwed || a.isLineRefused || a.isInterrupted ||
+	if a.armed == nil || !a.isLineOwed || a.clip != nil || a.isLineRefused || a.isInterrupted ||
 		isSpeaking || hasSpoken {
 		return false
 	}
@@ -1384,7 +1391,9 @@ func (a *callActions) disarm() {
 // On an engine whose client holds speech (openai, backchannel_hold.go) the line
 // plays on under a customer who speaks over its last words, and this is where
 // their wait begins (hearOutLocked, #1245): their words are still held, or have
-// become known as the last frame left the queue, with nothing left to cut. Not
+// become known as the last frame left the queue, with nothing left to cut. Nor
+// has speech that began inside the barge-in guard of a clip, which starts sooner
+// than a line the model makes (#382). Not
 // on a call sealed after its line (#743), which asks for no turn to answer them:
 // it ends here, as it does when the line is cut (onBargeIn).
 func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
@@ -1398,7 +1407,8 @@ func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
 		a.mu.Unlock()
 		return
 	}
-	if canHearOut && !a.session.isLineStarted() && a.session.isHolding() && a.session.hasWordsAfter(a.answeredThrough) {
+	if canHearOut && !a.session.isLineStarted() && (a.session.isHolding() || a.session.isClipTurn(turn)) &&
+		a.session.hasWordsAfter(a.answeredThrough) {
 		a.hearOutLocked(turn)
 		a.mu.Unlock()
 		a.log.Info("the closing line played out while the customer was speaking; hearing them out before the call ends",
@@ -1547,9 +1557,17 @@ func (a *callActions) missLineLocked(turn int) string {
 }
 
 // askForLineAgain asks for the closing line missLineLocked returned; "" asks
-// for nothing. Called off the lock.
+// for nothing. A line that was played from a clip is played again. Called off
+// the lock.
 func (a *callActions) askForLineAgain(line string) {
 	if line == "" {
+		return
+	}
+	a.mu.Lock()
+	clip, answered := a.clip, a.doneAnswered
+	a.mu.Unlock()
+	if clip != nil {
+		a.playClip(clip, answered)
 		return
 	}
 	if err := a.session.Speak(line, true); err != nil {
@@ -1561,6 +1579,9 @@ func (a *callActions) askForLineAgain(line string) {
 // for a turn the session dropped unheard. While a customer is heard out it is
 // neither (onHeardOut).
 func (a *callActions) onTurnEnd(done Event) {
+	a.mu.Lock()
+	a.doneAnswered = answeredSeq(done)
+	a.mu.Unlock()
 	if a.onHeardOut(done) {
 		return
 	}

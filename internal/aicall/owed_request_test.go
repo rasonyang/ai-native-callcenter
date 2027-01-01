@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -693,7 +694,13 @@ func newBookedCall(t *testing.T, cfg OrchestratorConfig, callID uuid.UUID, did, 
 	uasCfg := voice.DefaultConfig()
 	uasCfg.SIPHost, uasCfg.SIPPort = "127.0.0.1", 0
 	cfg.UAS, cfg.Switch, cfg.Profile = uasCfg, &fakeSwitch{}, provider.QwenProfile()
-	cfg.Sessions = func(provider.Profile, *slog.Logger) (provider.VoiceSession, error) { return c.model, nil }
+	var isCallStarted atomic.Bool
+	cfg.Sessions = func(provider.Profile, *slog.Logger) (provider.VoiceSession, error) {
+		if isCallStarted.Swap(true) {
+			return newFakeModel(), nil // the session that makes the closing line's clip (#382)
+		}
+		return c.model, nil
+	}
 	cfg.Logger = slog.New(newJSONHandler(c.logs))
 	o, err := NewOrchestrator(cfg)
 	if err != nil {

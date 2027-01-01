@@ -346,6 +346,11 @@ type Event struct {
 	// provider sends for it later is not reported again. The consumer knows
 	// from its own frame count whether any of it was heard.
 	IsAbandoned bool
+	// IsIncomplete says, on EventTypeResponseDone, that the provider did not
+	// report the response as completed (Realtime: it failed, or stopped at a
+	// limit). The turn is over like any other, but its audio may lack its end,
+	// whatever its transcript says.
+	IsIncomplete bool
 
 	// Err is set on EventTypeError. IsFatal means the session cannot continue:
 	// provider state is unrecoverable, so the call must be routed elsewhere

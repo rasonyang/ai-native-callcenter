@@ -81,6 +81,7 @@ Every field of `provider.Profile` exists because a vendor forced it to
 | `NeedsDirectedLineInConversation` | Whether a mid-call line (`SpeakText`) must also be put in the conversation as a caller message carrying the same `SayExactly` direction, ahead of the request that carries it as a per-response override. True on qwen, where the override alone lost to the conversation already there (qwen-findings W-Q1, W-Q22). A closing line (`isClosing`) keeps its message for good: the call is ending and has no later turn to spoil. Any other line's message is there for that one turn and is taken out when the turn ends (`removeAgainDirection`, W-Q10); a line asked while a tool call handed to the consumer still waits for its output (the wait line, #286) keeps the override alone (W-Q8). On a client that can also answer without a turn (`QuietToolAnswerer`), the answers of a tool batch whose last move owes a non-terminal phase's line are held to the response's end, sent without a turn, and the line is the turn after them (#797, W-Q24). |
 | `IgnoresOverrideOnceTalking` | Whether a `response.create` carrying only a per-response `instructions` override is silently dropped once the conversation holds a turn: no `response.created`, no error. True on grok (0 of 5; grok-findings 5.2). Every mid-call line asked for with `SpeakText`, closing or not, then goes into the conversation as a caller message first and the override follows (3 of 3 verbatim) — the same message `NeedsDirectedLineInConversation` puts in, but kept in the history. The opening line is exempt: the override alone works on an empty conversation. |
 | `RequiresTerminalAnnounce` | Whether the engine speaks only words it is handed: *no* text will make it take a turn. Stronger than `NeedsCueForFirstTurn`: a cue is something a client can invent, and this says there is no cue at all, so a phase the call stops at must carry its own words or the caller hears silence, and a publish is refused otherwise (`flow.RequireTerminalAnnounce`, `TERMINAL_ANNOUNCE_REQUIRED`). The same capability decides how the closing line travels. Where it is true (doubao) a tool result that moves the call into a terminal phase carries the phase's instruction and the line is said with `SpeakText`, which is exact by construction; the session limit also has no cue to ask for a goodbye or handover with. Where it is false (openai, grok, qwen, gateway, gemini; grok measured in grok-findings 5.2, where a tool-result hint was verbatim 3 of 3) the tool result carries the line as its hint (`SayExactly`), so the turn the result produces is the line, because a line asked for on top of the result lost to it on qwen (qwen-findings W-Q1). |
+| `PlaysClosingLineFromClip` | Whether a fixed closing line that a tool led to is played by the platform from a recording this engine made of it, instead of being asked for in a second turn (`docs/design/02-ai-voice.md` §6, #382). Before setting it, measure that the engine says a line word for word in a session of its own and sounds the same there, that it stays quiet after a result that asks for no turn (`QuietToolAnswerer`) and still answers the caller's next question, and that it takes the echo of the clip for the caller no more often than that of its own line. True on qwen only, measured (qwen-findings W-Q26); unmeasured elsewhere. |
 
 **Which qwen model the qwen rows describe.** Every qwen trait above was first
 measured on `qwen-audio-3.1-realtime-plus`. The profile's model has been
@@ -88,7 +89,7 @@ measured on `qwen-audio-3.1-realtime-plus`. The profile's model has been
 re-measured on it (qwen-findings, "Model: qwen-audio-3.1-realtime-flash"). Plus stays selectable with
 `AICC_PROVIDER_MODEL=qwen-audio-3.1-realtime-plus`.
 
-The last five are the interesting ones. They are not configuration in any
+The last six are the interesting ones. They are not configuration in any
 meaningful sense — they are findings. Each was written down after a live call
 behaved differently from the documentation, and each is a bug somewhere else in
 the call if it is wrong.
@@ -158,7 +159,8 @@ again (W-Q10). A second miss logs WARN `the phase line was not said`. Counter
 `aicc_bot_phase_line_total{outcome,provider}`: `SAID`, `SAID_AGAIN`,
 `ASKED_AGAIN`, `NOT_SAID`, `CUT`, `SKIPPED`.
 
-Not done: rendering the line as audio (#382).
+These lines are not rendered as audio ahead of time. A fixed closing line is, on
+qwen (`PlaysClosingLineFromClip`, #382).
 
 ## Quota
 

@@ -2251,7 +2251,8 @@ func (r *Realtime) handleResponseDone(event *wireEvent) {
 	// A turn whose line was just asked for again says so: the line's next turn is
 	// the provider's own second ask, already in flight, and the consumer must not
 	// ask on top of it (#797).
-	r.emit(Event{Type: EventTypeResponseDone, IsLineAskedAgain: isLineAskedAgain})
+	r.emit(Event{Type: EventTypeResponseDone, IsLineAskedAgain: isLineAskedAgain,
+		IsIncomplete: status != statusCompleted})
 }
 
 // takeCancelReason returns why this client last cancelled, if it did so within

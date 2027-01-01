@@ -460,6 +460,10 @@ type Session struct {
 	// uplinkSilence is the fill frame for a slot with no caller audio, in the
 	// provider's input format.
 	uplinkSilence []byte
+	// clipDue hands the model pump a clip to play (PlayClip); clipTurn, guarded
+	// by mu, is the turn that plays the latest one, zero for none.
+	clipDue  chan clipCue
+	clipTurn int
 	// uplinkNow is the uplink clock's time source, time.Now. uplinkTicks, when
 	// non-nil, replaces its 20 ms ticker. A test sets both before Start to run
 	// the uplink in virtual time.
@@ -830,6 +834,7 @@ func New(leg Leg, model provider.VoiceSession, profile provider.Profile,
 		events:             make(chan Event, 128),
 		playbackDone:       make(chan playbackMarker, 8),
 		rearm:              make(chan struct{}, 1),
+		clipDue:            make(chan clipCue, 1),
 		done:               make(chan struct{}),
 		pumpStop:           make(chan struct{}),
 		listenEnded:        make(chan struct{}),
@@ -1604,7 +1609,7 @@ func (s *Session) queueFrame(frame []byte) {
 		s.recordFirstAudio()
 	}
 	if totalMs, providerMs, ok := s.timer.onFirstFrame(); ok {
-		recordTurnLatency(s.log, s.providerName, totalMs, providerMs)
+		recordTurnLatency(s.log, s.providerName, totalMs, providerMs, s.clipTurn == s.turnSeq)
 	}
 }
 
@@ -1663,6 +1668,8 @@ func (s *Session) pumpModelEvents() {
 			return
 		case <-released:
 			release()
+		case clip := <-s.clipsDue():
+			s.sayClip(clip)
 		case event, ok := <-s.model.Events():
 			if !ok {
 				return
@@ -2396,8 +2403,12 @@ func (s *Session) isMutedTurnLocked(turn int) bool {
 
 // tellTheModelWhatWasHeard reports the interruption and how much of the turn
 // reached the caller, so the provider's history matches the conversation that
-// actually happened.
+// actually happened. Of a clip (PlayClip) it knows nothing: the item to trim
+// would be another turn's.
 func (s *Session) tellTheModelWhatWasHeard(reason provider.InterruptReason, playedMs int) {
+	if s.isClipTurn(s.currentTurn()) {
+		playedMs = -1
+	}
 	if err := s.model.Interrupt(reason, playedMs); err != nil {
 		s.log.Warn("could not tell the model it was interrupted", "error", err)
 	}

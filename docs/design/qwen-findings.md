@@ -882,3 +882,21 @@ caller message.
 ## W-Q25: a provider error string arrived as the bot's words (#788, 2026-12-18)
 
 **W-Q25 — on qwen a response's output transcript was the literal text `[ERROR: Failed to create agent for this step]`, and the client passed it on as the model's words: a final `BOT_SAID`, a BOT transcript row in the CDR, and a subject of the claim, farewell and tool-talk judgements.** Observed once in 70 campaign calls to a scripted callee on the development stack (`qwen-audio-3.1-realtime-flash`, zh, synthetic flow and callee audio, 2026-12-02, the #754 live round). Call `01a23572-423b-7ad5-8ec5-d82357124e59`: the turn was cancelled by the provider before any audio played, after the previous response had played and the provider took the floor back; #754's rule left the turn's words out of the judgements, but its row remained. The next response was ordinary and the call went on. A count of one in 70 calls is a sample, not a rate.
+
+## W-Q26: a closing line said by a session of its own, and played over a quiet tool answer (#382, 2027-01-01)
+
+**W-Q26 — a session that only says lines says them word for word; after a tool answer that asks for no turn and says the line is being said, qwen stays quiet and answers the caller's next question; and the line's echo is taken for the caller whether qwen made the line in that conversation or not.** The trial before a fixed closing line is played from a clip. `qwen-audio-3.1-realtime-flash`, zh, the product client, a classification flow, a synthetic caller through G.711. Small samples: counts, not rates.
+
+| Measured | Result |
+|---|---|
+| A line asked for in a session that only says lines (5 zh and 2 en lines, 3 rounds, one session each) | exact at the first attempt 21 of 21 |
+| A turn of qwen's own after the quiet answer, no echo | 0 of 10 |
+| A question asked 1 s into the clip | answered from the flow's facts 5 of 5; the line said again 0 of 5 |
+| False `speech_started` on the line's echo, 390 ms late, −15 dB | qwen's own line 8 of 8, the clip 8 of 8 |
+| ... −30 dB | 8 of 8, 8 of 8 |
+| ... −40 dB | 4 of 4, 4 of 4 |
+| ... −48 dB | 1 of 4, 0 of 4 |
+
+- At the first three levels every run is cut, so they cannot show a small difference between the two. The echo is simulated: no echo cancellation, a quiet room.
+- **The echo is answered like a caller.** In the 32 runs at −15 and −30 dB the next response called `hangup` in 28. In 2 of the 20 clip runs with a false start, at any level, qwen began to say the closing line again itself; in none of the 21 where it had said the line.
+- **An exact transcript does not prove whole audio.** In 9 of the 24 runs where qwen said the line, it cancelled the line's response on the echo; the transcript was complete and the audio was not. Audio kept for later use has to come from a response that completed.

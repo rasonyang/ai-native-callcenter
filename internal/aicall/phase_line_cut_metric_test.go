@@ -1225,6 +1225,7 @@ func TestOrchestratorWiresFlowSlugIntoPhaseLineMetrics(t *testing.T) {
 	callID := uuid.Must(uuid.NewV7())
 	logs := &syncBuffer{}
 	model := newFakeModel()
+	var isCallStarted atomic.Bool
 
 	uasCfg := voice.DefaultConfig()
 	uasCfg.SIPHost, uasCfg.SIPPort = "127.0.0.1", 0
@@ -1238,6 +1239,9 @@ func TestOrchestratorWiresFlowSlugIntoPhaseLineMetrics(t *testing.T) {
 		Profile: profile,
 		UAS:     uasCfg,
 		Sessions: func(provider.Profile, *slog.Logger) (provider.VoiceSession, error) {
+			if isCallStarted.Swap(true) {
+				return newFakeModel(), nil // the session that makes the closing line's clip (#382)
+			}
 			return model, nil
 		},
 		Logger: slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
