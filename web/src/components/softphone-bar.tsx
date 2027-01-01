@@ -52,7 +52,7 @@ export function SoftphoneBar() {
   // it. The phone comes first because none of the rest means anything without
   // one.
   return (
-    <div data-softphone-bar className="flex h-10 shrink-[10000] items-center gap-1 rounded-md border bg-card pl-1.5 pr-1">
+    <div data-softphone-bar className="relative flex h-10 shrink-[10000] items-center gap-1 rounded-md border bg-card pl-1.5 pr-1">
       <PhoneChip chip={chip} extensionNumber={presence.extensionNumber} />
       <Divider />
       <PresenceControl
@@ -434,7 +434,7 @@ function ActionBar({ call }: { call?: CallSnapshot }) {
 
   const agentId = presence?.agentId
   const mine = call ? myParty(call, agentId) : undefined
-  const actions = useCallActions(mine?.partyId)
+  const actions = useCallActions(mine?.partyId, call?.callId)
   const isOffered = mine?.state === 'RINGING'
   const isUnanswered = isOffered || mine?.state === 'DIALING'
   const isHeld = mine?.state === 'HELD'
@@ -487,7 +487,6 @@ function ActionBar({ call }: { call?: CallSnapshot }) {
           value={transferTo}
           onChange={setTransferTo}
           onSubmit={() => {
-            if (!transferTo.trim()) return
             actions.transfer.mutate({ callId: call.callId, destination: transferTo.trim() })
             setTransferTo('')
           }}
@@ -504,6 +503,16 @@ function ActionBar({ call }: { call?: CallSnapshot }) {
       >
         <PhoneOff />
       </Button>
+      {/* Hung below the bar, which has no room for a sentence. */}
+      {actions.controlError && (
+        <span
+          role="alert"
+          className="absolute right-0 top-full z-50 mt-1 w-64 rounded-md border bg-popover p-2 text-xs shadow-md"
+          style={{ color: 'var(--state-breach)' }}
+        >
+          {describeError(actions.controlError, t)}
+        </span>
+      )}
     </span>
   )
 }
@@ -601,8 +610,9 @@ function TransferMenu({
   onSubmit: () => void
 }) {
   const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
   return (
-    <DropdownMenu.Root>
+    <DropdownMenu.Root open={open} onOpenChange={setOpen}>
       <DropdownMenu.Trigger asChild>
         <Button
           variant="ghost"
@@ -623,7 +633,11 @@ function TransferMenu({
             className="flex items-center gap-2"
             onSubmit={(event) => {
               event.preventDefault()
+              if (!value.trim()) return
               onSubmit()
+              // A refusal is said under the bar, where the open menu would
+              // cover it.
+              setOpen(false)
             }}
           >
             <Input
