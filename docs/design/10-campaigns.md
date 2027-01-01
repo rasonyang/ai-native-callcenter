@@ -1386,6 +1386,16 @@ The model judges; code records.
   asked for nothing of the kind, with nothing more said. What the model does not report before the
   hangup, and words the engine reports only after the line has been heard to its end, are not
   recorded (`docs/design/02-ai-voice.md` §6).
+- **A do-not-call request whose write fails is owed** (#1248), whichever way it came in: a slot tool
+  while the call is closing, a phase that declares it, or `record_lead`. The model is answered as if
+  it were stored, and the call goes on as after a stored one. The platform writes it again, each try
+  limited to about 2 s and about 1 s apart, until it is stored or the call is over, and then once
+  more, for at most 5 s, before the bot writes the CDR: after that no lead is accepted. A later lead
+  that is stored before the closing replaces it; one whose own write fails does not. When `SetLead`
+  reports false there is nothing to try again. The log has one WARN when the request becomes owed,
+  one INFO when it is stored later, and an ERROR when it is given up, each with the call id. It is
+  kept in memory only: a process that dies while a request is owed loses it. No other intent is
+  tried again: a lost `HIGH` costs a lead, not a promise to the customer.
 - **Copied to the contact** when the attempt finishes (latest wins). A call that recorded no lead,
   by `record_lead` or by a phase, leaves `lead_intent` NULL, which is not the same as `NONE`.
 - **Human follow-up** is the existing claim / complete / release flow plus click-to-dial. Phase 1
