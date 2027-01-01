@@ -3981,7 +3981,7 @@ type UserUpdate struct {
 	Username string     `json:"username"`
 }
 
-// WaitingCall A caller waiting in a queue: joined and not yet bridged to anybody. Ordered longest wait first, which is who the queue serves next.
+// WaitingCall A caller waiting in a queue: joined and not yet bridged to anybody. Ordered longest wait first by `joinedAt`, which is who the queue serves next, except for a caller who got their old place back: their `joinedAt` is the time of the resume, while the queue keeps their old place and may serve them before callers listed ahead of them.
 type WaitingCall struct {
 	CallID openapi_types.UUID `json:"callId"`
 

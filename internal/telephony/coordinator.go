@@ -116,6 +116,8 @@ type Coordinator struct {
 	// knows: the switch reports a count, and a call in a queue looks like any
 	// other call from the registry's side.
 	waiting *WaitingLine
+	// heldBridges are the BRIDGED rows not written yet (isOfMissedResume).
+	heldBridges heldBridges
 	// talking is the agents on a queue call on this switch (queuecalls.go).
 	talking queueCalls
 
@@ -328,6 +330,14 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		}
 		return
 	}
+	// A held row is written at the latest here, and first: the end of a passage
+	// takes the time of its resume with it.
+	switch ev.Kind {
+	case KindQueueMemberLeft:
+		c.writeHeldBridges(ctx, ev.MemberChannelID, ev.QueueStayID)
+	case KindChannelHangup:
+		c.writeHeldBridges(ctx, ev.ChannelID, "")
+	}
 	ev = c.waiting.placeResumed(ev)
 	// The queue announces a bridge just before the switch makes it, and one that
 	// was found by a reading carries the bridge's own time (replayBridge). A stay
@@ -458,7 +468,11 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 			if hasAgent {
 				cdrAgentID = &agentID
 			}
-			if hasQueue {
+			switch {
+			case !hasQueue:
+			case c.isTrueOf(ev.MemberChannelID, func(call *Call) bool { return call.isOfMissedResume(ev) }):
+				c.heldBridges.hold(heldBridge{ev: ev, queueID: queue.ID, callID: callID, agentID: cdrAgentID})
+			default:
 				c.cdr.queueEvent(ctx, ev, queue.ID, callID, cdrAgentID)
 			}
 		}

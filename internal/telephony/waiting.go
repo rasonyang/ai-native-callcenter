@@ -72,9 +72,9 @@ type WaitingCall struct {
 type WaitingLine struct {
 	mu      sync.Mutex
 	waiting map[string]WaitingCall
-	// resumed is when each resumed passage began (placeResumed). It outlives
-	// the entry above, and the call: the end of the passage comes last.
-	resumed map[passage]time.Time
+	// resumed is when each resumed passage began (placeResumed), in order. It
+	// outlives the entry above, and the call: the end of the passage comes last.
+	resumed map[passage][]time.Time
 }
 
 // passage names a caller's passages through a queue that share the switch's id.
@@ -83,15 +83,18 @@ type passage struct{ channelID, stayID string }
 
 // NewWaitingLine builds an empty waiting line.
 func NewWaitingLine() *WaitingLine {
-	return &WaitingLine{waiting: make(map[string]WaitingCall), resumed: make(map[passage]time.Time)}
+	return &WaitingLine{waiting: make(map[string]WaitingCall), resumed: make(map[passage][]time.Time)}
 }
 
 // placeResumed gives an event of a resumed passage the time of the resume. The
 // switch does not: a bridge, and the end after it, carry the time of the first
-// join. One resume read twice, off the event's clock and in the whole seconds of
-// the member listing, keeps the first reading (sameJoin). The leaving time is in
-// whole seconds too, so one in the second of the resume is moved up to it: nobody
-// leaves before they are back. Any other event is returned as it is.
+// join. The member listing can tell of a resume before the events the switch has
+// queued are handled, so an event from before it is not of that passage but of the
+// one it happened in (isSinceResume, #1235). One resume read twice, off the event's
+// clock and in the whole seconds of the listing, keeps the first reading
+// (sameJoin). The leaving time is in whole seconds too, so one in the second of the
+// resume is moved up to it: nobody leaves before they are back. Any other event is
+// returned as it is.
 func (w *WaitingLine) placeResumed(ev SwitchEvent) SwitchEvent {
 	if ev.QueueStayID == "" {
 		return ev
@@ -99,16 +102,34 @@ func (w *WaitingLine) placeResumed(ev SwitchEvent) SwitchEvent {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	key := passage{ev.MemberChannelID, ev.QueueStayID}
-	at, known := w.resumed[key]
-	if ev.IsResumed && (!known || (ev.JoinedAt.After(at) && !sameJoin(ev.JoinedAt, at))) {
-		at, known = ev.JoinedAt, true
-		w.resumed[key] = at
+	resumes := w.resumed[key]
+	i := len(resumes) - 1
+	if ev.IsResumed {
+		for i >= 0 && !sameJoin(ev.JoinedAt, resumes[i]) {
+			i--
+		}
+		if i < 0 {
+			resumes = append(resumes, ev.JoinedAt)
+			slices.SortFunc(resumes, time.Time.Compare)
+			w.resumed[key] = resumes
+			i = slices.IndexFunc(resumes, ev.JoinedAt.Equal)
+		}
+	} else {
+		for i >= 0 && !ev.isSinceResume(resumes[i]) {
+			i--
+		}
 	}
-	if !known {
+	if i < 0 {
 		return ev
 	}
+	at := resumes[i]
 	if ev.Kind == KindQueueMemberLeft {
-		delete(w.resumed, key)
+		// The passages before this one are over as well; a later one is not.
+		if i == len(resumes)-1 {
+			delete(w.resumed, key)
+		} else {
+			w.resumed[key] = resumes[i+1:]
+		}
 	}
 	ev.JoinedAt, ev.IsResumed = at, true
 	if !ev.LeftAt.IsZero() && ev.LeftAt.Before(at) {
@@ -117,29 +138,53 @@ func (w *WaitingLine) placeResumed(ev SwitchEvent) SwitchEvent {
 	return ev
 }
 
+// isSinceResume reports whether a queue event happened after the member's resume
+// at at. An end has only whole seconds, so one in the second of the resume may be
+// of the passage before it. Only a wait that was given up can be resumed, and the
+// end of such a wait has the time its own passage began, which tells.
+func (ev SwitchEvent) isSinceResume(at time.Time) bool {
+	if ev.Kind != KindQueueMemberLeft {
+		return !ev.OccurredAt.Before(at)
+	}
+	left := ev.LeftAt
+	if left.IsZero() {
+		left = ev.OccurredAt
+	}
+	if ev.Cause == "Cancel" && !ev.JoinedAt.IsZero() && left.Unix() <= at.Unix() {
+		return sameJoin(ev.JoinedAt, at)
+	}
+	return left.Unix() >= at.Unix()
+}
+
 // join records a caller entering a queue, reporting false when that channel
 // is already recorded as waiting there in the same stay — a re-announced member
 // is not a second caller. A new stay replaces an earlier one's entry, whose
-// bridge was missed; so does a resume, which has the earlier one's id.
+// bridge was missed; so does a resume, which has the earlier one's id, unless the
+// caller is known to have resumed again since.
 func (w *WaitingLine) join(call WaitingCall) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if existing, ok := w.waiting[call.channelID]; ok && existing.QueueID == call.QueueID && existing.stayID == call.stayID &&
-		(!call.isResumed || existing.JoinedAt.Equal(call.JoinedAt)) {
+		(!call.isResumed || !call.JoinedAt.After(existing.JoinedAt)) {
 		return false
 	}
 	w.waiting[call.channelID] = call
 	return true
 }
 
-// leave removes a caller at the end of the stay stayID. An end that names
-// another stay is an earlier one's and the caller is still waiting (#1183); one
+// leave removes a caller at the end of a stay, which is ev after placeResumed. An
+// end that names another stay is an earlier one's and the caller is still waiting
+// (#1183), and so is one from before the resume their wait began with (#1235); one
 // that names none, a hangup or the reconcile, ends whichever they are in.
-func (w *WaitingLine) leave(channelID, stayID string) (WaitingCall, bool) {
+func (w *WaitingLine) leave(channelID string, ev SwitchEvent) (WaitingCall, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	call, ok := w.waiting[channelID]
-	if !ok || (stayID != "" && stayID != call.stayID) {
+	if !ok {
+		return WaitingCall{}, false
+	}
+	if ev.QueueStayID != "" && (ev.QueueStayID != call.stayID ||
+		(call.isResumed && (!ev.IsResumed || ev.JoinedAt.Before(call.JoinedAt)))) {
 		return WaitingCall{}, false
 	}
 	delete(w.waiting, channelID)
@@ -412,6 +457,10 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 				JoinedAt:        member.JoinedAt,
 				OccurredAt:      time.Now().UTC(),
 			})
+			if joined.IsResumed {
+				c.moveBridgeToResume(joined)
+				c.writeHeldBridges(ctx, joined.MemberChannelID, joined.QueueStayID)
+			}
 			if !member.IsWaiting() {
 				continue
 			}
@@ -439,6 +488,70 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 	if restored > 0 || dropped > 0 {
 		slog.InfoContext(ctx, "waiting line reconciled",
 			"restored", restored, "dropped", dropped, "queues", len(read))
+	}
+}
+
+// moveBridgeToResume puts right a bridge that was heard while its resume was not:
+// it has the time of the first join, and went to a stay from before the resume.
+func (c *Coordinator) moveBridgeToResume(resume SwitchEvent) {
+	if callID, ok := c.registry.CallForChannel(resume.MemberChannelID); ok {
+		_ = c.registry.Do(callID, func(call *Call) { call.moveBridgeToResume(resume) })
+	}
+}
+
+// heldBridge is a bridge whose BRIDGED row is not written yet.
+type heldBridge struct {
+	ev      SwitchEvent
+	queueID uuid.UUID
+	callID  *uuid.UUID
+	agentID *uuid.UUID
+}
+
+// heldBridges holds the rows of bridges whose resume was missed
+// (Call.isOfMissedResume), by the member's channel. A queue_events row is never
+// changed once written, so it waits for the member listing to tell the time of the
+// resume, and no longer than the end of the stay or the hangup of the channel. The
+// event consumer and ReconcileWaiting both use it.
+type heldBridges struct {
+	mu        sync.Mutex
+	byChannel map[string][]heldBridge
+}
+
+func (h *heldBridges) hold(b heldBridge) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.byChannel == nil {
+		h.byChannel = map[string][]heldBridge{}
+	}
+	h.byChannel[b.ev.MemberChannelID] = append(h.byChannel[b.ev.MemberChannelID], b)
+}
+
+// take removes the rows held for a channel's stay, or for all its stays when
+// stayID is empty.
+func (h *heldBridges) take(channelID, stayID string) (taken []heldBridge) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var kept []heldBridge
+	for _, b := range h.byChannel[channelID] {
+		if stayID == "" || b.ev.QueueStayID == stayID {
+			taken = append(taken, b)
+		} else {
+			kept = append(kept, b)
+		}
+	}
+	if len(kept) > 0 {
+		h.byChannel[channelID] = kept
+	} else {
+		delete(h.byChannel, channelID)
+	}
+	return taken
+}
+
+// writeHeldBridges writes the held rows with the time of the resume, or as the
+// bridge was heard when no listing told of one.
+func (c *Coordinator) writeHeldBridges(ctx context.Context, channelID, stayID string) {
+	for _, b := range c.heldBridges.take(channelID, stayID) {
+		c.cdr.queueEvent(ctx, c.waiting.placeResumed(b.ev), b.queueID, b.callID, b.agentID)
 	}
 }
 
@@ -546,7 +659,7 @@ func (c *Coordinator) queueLeft(ctx context.Context, channelID string, ev Switch
 	if channelID == "" {
 		return
 	}
-	call, ok := c.waiting.leave(channelID, ev.QueueStayID)
+	call, ok := c.waiting.leave(channelID, ev)
 	if !ok {
 		return
 	}
