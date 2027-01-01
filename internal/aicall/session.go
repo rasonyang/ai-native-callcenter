@@ -189,8 +189,9 @@ type Event struct {
 	// has moved on by the time the event is handled (#484).
 	soFar responseSoFar
 
-	// answered, on a TOOL_CALL, is the caller utterance the call's response
-	// answers (caller_turns.go), nil when the caller had said nothing it could;
+	// answered, on a TOOL_CALL and on the TURN_DONE of a turn that was not
+	// cancelled, is the caller utterance the response answers (caller_turns.go),
+	// nil when the caller had said nothing it could;
 	// calledAt is when the call arrived. Read at emit, like cut. Only the
 	// orchestrator in this package reads them (the lead guard, #612).
 	answered *callerTurn
@@ -502,6 +503,11 @@ type Session struct {
 	// own (sealAfter, #739): no turn numbered above sealedAfter is played.
 	isSealed    bool
 	sealedAfter int
+	// isMutedAfter says a customer who spoke over the last of the closing line is
+	// being heard out (muteAfter, #1245): no turn numbered above mutedAfter is
+	// played.
+	isMutedAfter bool
+	mutedAfter   int
 	// liftedAfter and liftedThrough are the turns a lifted seal muted, (after,
 	// through], zero for none: unseal keeps them muted. A call lifts a seal at
 	// most once (one failed handover per call).
@@ -2175,6 +2181,35 @@ func (s *Session) unseal() {
 	s.mu.Unlock()
 }
 
+// heardOutMute is the name a turn muted by muteAfter is logged with.
+const heardOutMute = "hearing the customer out"
+
+// muteAfter makes every turn numbered above turn unheard until unmute, one that
+// has already begun included: the customer spoke over the last of the closing
+// line, turn's, and only the answer to a do-not-call request is still to be
+// heard (callActions.hearOutLocked, #1245). Unlike a seal it leaves the
+// conversation open: the caller's turns and the tools' answers ask for their
+// turns as ever.
+func (s *Session) muteAfter(turn int) {
+	s.mu.Lock()
+	s.isMutedAfter, s.mutedAfter = true, turn
+	var flush playbackFlush
+	if s.turnSeq > turn {
+		flush = s.muteCurrentTurnLocked(heardOutMute)
+	}
+	s.mu.Unlock()
+	s.reportPlaybackMarks(flush.marks)
+}
+
+// unmute lifts muteAfter for the turns that start from now on. Those it muted
+// stay muted (isMutedTurn), the one in progress included.
+func (s *Session) unmute() {
+	s.mu.Lock()
+	s.liftedAfter, s.liftedThrough = s.mutedAfter, s.turnSeq
+	s.isMutedAfter = false
+	s.mu.Unlock()
+}
+
 // isSealedNow reports whether sealAfter or sealAfterClosingLine is in force.
 func (s *Session) isSealedNow() bool {
 	s.mu.Lock()
@@ -2297,6 +2332,13 @@ func (s *Session) logMuted() {
 		s.muteLog = nil
 		return
 	}
+	if s.muteLog.tool == heardOutMute {
+		s.log.Info("muted a turn that had begun when the customer spoke over the last of the closing line",
+			"turn", s.mutedTurn, "playedMs", s.muteLog.playedMs, "flushedMs", s.muteLog.flushedMs,
+			"droppedChunks", s.cutOffChunks)
+		s.muteLog = nil
+		return
+	}
 	s.log.Info("muted the turn that called a tool into a closing phase with its own line",
 		"turn", s.mutedTurn, "tool", s.muteLog.tool, "playedMs", s.muteLog.playedMs,
 		"flushedMs", s.muteLog.flushedMs,
@@ -2332,6 +2374,7 @@ func (s *Session) isMutedTurn(turn int) bool {
 func (s *Session) isMutedTurnLocked(turn int) bool {
 	return turn != 0 && (turn == s.mutedTurn || (s.isSealed && turn > s.sealedAfter) ||
 		(s.isLineSealed && turn >= s.lineFrom && turn != s.lineTurn) ||
+		(s.isMutedAfter && turn > s.mutedAfter) ||
 		(turn > s.liftedAfter && turn <= s.liftedThrough))
 }
 
@@ -2522,6 +2565,13 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 		s.log.Info("a turn began after the call's ending was decided in a phase that says nothing; it is not played",
 			"turn", s.turnSeq)
 	}
+	if s.isMutedAfter {
+		// Fenced off the same way, until a request is recorded (muteAfter).
+		s.mutedTurn = s.turnSeq
+		s.isCutOff = true
+		s.log.Info("a turn began while the customer is heard out over the last of the closing line; it is not played",
+			"turn", s.turnSeq)
+	}
 	if s.isLineSealed {
 		if isSpokenLine {
 			s.lineTurn, s.isLineEnded = s.turnSeq, false
@@ -2706,6 +2756,35 @@ func (s *Session) isAwaitingCallerWords(finalsRead int64) bool {
 	return isUnfinished || s.callerFinals.Load() > finalsRead
 }
 
+// hasCallerSpokenSince reports whether the caller has begun to speak since the
+// utterance answered, the one a turn answers: that turn is not the answer to
+// all they have said.
+func (s *Session) hasCallerSpokenSince(answered *callerTurn) bool {
+	s.ct.mu.Lock()
+	defer s.ct.mu.Unlock()
+	return len(s.ct.list) > 0 && s.ct.list[len(s.ct.list)-1] != answered
+}
+
+// utterancesWithoutFinal is how many recent utterances have no final transcript
+// yet.
+func (s *Session) utterancesWithoutFinal() (n int) {
+	s.ct.mu.Lock()
+	defer s.ct.mu.Unlock()
+	for _, t := range s.ct.list {
+		if !t.isFinal {
+			n++
+		}
+	}
+	return n
+}
+
+// isHoldingSpeech reports whether an utterance is held, its words not known yet.
+func (s *Session) isHoldingSpeech() bool {
+	s.bc.mu.Lock()
+	defer s.bc.mu.Unlock()
+	return slices.ContainsFunc(s.bc.utterances, func(u *utterance) bool { return u.state == utteranceHeld })
+}
+
 // isTurnGenerating reports whether a turn is being made or has been asked for
 // and has not started: a request for a line now would cut it off or be
 // refused. Unlike isHoldingTheFloor, the tail of a finished turn still playing
@@ -2810,7 +2889,7 @@ func (s *Session) endResponse(isAbandoned bool) {
 		isLineReasked:     isLineReasked,
 		isOpeningUnplayed: isOpeningUnplayed, isOpeningCallRefused: isOpeningCallRefused,
 		isOpeningDropped: isOpeningDropped, isUnheard: isUnheard,
-		soFar: responseSoFar{text: words}})
+		answered: s.callerTurnAnswered(), soFar: responseSoFar{text: words}})
 	select {
 	case s.playbackDone <- marker:
 	default:

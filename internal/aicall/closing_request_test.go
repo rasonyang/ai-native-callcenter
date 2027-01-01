@@ -314,15 +314,21 @@ func TestAnotherLeadOverTheClosingLineLeavesTheLineOwed(t *testing.T) {
 	}
 }
 
-// Within closingTailAck of its end the call ends at once, as before: nothing
-// is left to report the request.
+// Within closingTailAck of its end the line is over, and the request is still
+// heard (#1245): it is recorded, and the call ends on the answer to it.
 func TestADoNotCallRequestInTheTailOfTheClosingLineEndsTheCall(t *testing.T) {
 	r, cut := closingRequestRig(t)
 	cut.lineTurn(t, shortLineFrames, shortLineFrames, cutLine)
 	r.leg.holdFrames(int((closingTailAck - 500*time.Millisecond) / (20 * time.Millisecond)))
 	r.speechStarted("u2")
-	r.assertEndedOnTheLine(t, "NONE")
-	if !strings.Contains(r.logs.String(), "caller spoke after the closing line; running the armed action now") {
-		t.Errorf("the call did not end on the caller's words:\n%s", r.logs.String())
+	r.asksNotToBeCalled(t, "classify", `{"value":"stop"}`)
+	if r.isFinished() {
+		t.Error("the call ended before the request was answered")
+	}
+	cut.say(1, 0, "Okay, we won't bother you again.")
+	r.assertEndedOnTheLine(t, "NONE", "DO_NOT_CALL")
+	if logs := r.logs.String(); strings.Contains(logs, "running the armed action now") ||
+		!strings.Contains(logs, "the answer to them ends the call") {
+		t.Errorf("the call did not end on the answer to the request:\n%s", logs)
 	}
 }

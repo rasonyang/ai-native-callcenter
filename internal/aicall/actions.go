@@ -102,6 +102,13 @@ type callActions struct {
 	// audio has drained. A further interruption clears it (onBargeIn). Reset by
 	// armAs.
 	goodbyeTurn int
+	// isTailCut says the customer of a campaign call spoke over the last
+	// closingTailAck of the closing line (hearOutLocked, #1245): the line counts
+	// as said, and only the answer to a do-not-call request is still heard.
+	// isRequestTaken says that request has been recorded (takeRequest); until
+	// then the customer is being heard out (isHearingOutLocked).
+	isTailCut      bool
+	isRequestTaken bool
 	// finishedLineCutTurn is the turn whose cut was an interruption of a closing
 	// line that had finished generating (onBargeIn), zero for none: the one cut
 	// an acknowledgement verdict can promote (onCutAcknowledged).
@@ -455,6 +462,9 @@ func (a *callActions) RecordLead(ctx context.Context, request flow.LeadRequest) 
 		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
 	}
 	a.storedLead = request.Intent
+	if request.Intent == flow.LeadDoNotCall {
+		a.takeRequest()
+	}
 	a.log.Info("lead recorded", "intent", request.Intent,
 		"notesRunes", len([]rune(request.Notes)))
 	return flow.Succeeded(nil, ""), nil
@@ -474,6 +484,99 @@ func (a *callActions) answerCutClosingLine() {
 	}
 	a.isLineSaidByRule = true
 	a.log.Info("the caller cut in on the closing line and asked not to be called again; the answer to them ends the call")
+}
+
+// canHearOut reports whether a customer who speaks over the last of the closing
+// line is heard out before the call ends (#1245): on a campaign call whose lead
+// is not DO_NOT_CALL already. Asked without mu: a lead write holds leadMu and
+// then takes mu (takeRequest).
+func (a *callActions) canHearOut() bool {
+	a.leadMu.Lock()
+	defer a.leadMu.Unlock()
+	return a.isCampaign() && a.storedLead != flow.LeadDoNotCall
+}
+
+// hearOutLocked keeps the call up for a customer who spoke over the last of the
+// closing line, which turn said (#1245, owner decision). The line counts as
+// said from here on and is never asked for again. Every later turn is muted
+// until a do-not-call request is recorded (takeRequest), whose answer then ends
+// the call; the end of a response that reports none ends it (onTurnEnd), and so
+// does the cap, started again here and by no later speech. It happens once on
+// a call at most: after it the call ends, or its lead is DO_NOT_CALL. The
+// caller holds mu.
+func (a *callActions) hearOutLocked(turn int) {
+	a.isTailCut = true
+	// However often they cut in before, the cap starts again.
+	a.interruptions = 0
+	a.interruptLocked()
+	a.isLineSaidByRule = true
+	a.goodbyeTurn = 0
+	a.session.muteAfter(turn)
+}
+
+// isHearingOutLocked reports whether the customer is being heard out
+// (hearOutLocked) and has made no do-not-call request. The caller holds mu.
+func (a *callActions) isHearingOutLocked() bool {
+	return a.armed != nil && a.isTailCut && !a.isRequestTaken
+}
+
+func (a *callActions) isHearingOut() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.isHearingOutLocked()
+}
+
+// takeRequest lets the customer hear the answer to the do-not-call request that
+// has just been recorded: it is the next turn, which the tool's answer asks
+// for, and the call ends on its playback. Nothing outside hearOutLocked's wait.
+func (a *callActions) takeRequest() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.isHearingOutLocked() {
+		return
+	}
+	a.isRequestTaken = true
+	a.session.unmute()
+	a.log.Info("the customer spoke over the last of the closing line and asked not to be called again; " +
+		"the answer to them ends the call")
+}
+
+// isTailCutNow reports whether nothing but the answer to a do-not-call request
+// is still to be heard (hearOutLocked): a silence is then asked nothing about.
+func (a *callActions) isTailCutNow() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.armed != nil && a.isTailCut
+}
+
+// onHeardOut is the end of a turn while the customer is heard out: a response
+// that ran to its end without reporting a request ends the call, unless they
+// have begun to speak again. Once the request is recorded only a turn the
+// customer hears is the answer to it: the turn that reported it, muted, is not.
+// It reports whether the turn is settled here, and not judged as the closing
+// line or as the answer.
+func (a *callActions) onHeardOut(done Event) bool {
+	isSpeakingAgain := a.session.hasCallerSpokenSince(done.answered)
+	a.mu.Lock()
+	if a.armed == nil || !a.isTailCut {
+		a.mu.Unlock()
+		return false
+	}
+	if a.isRequestTaken {
+		a.mu.Unlock()
+		return !done.HasAudio
+	}
+	if isSpeakingAgain || (done.IsInterrupted && !done.IsDropped) {
+		a.mu.Unlock()
+		return true
+	}
+	armed := a.armed
+	a.armed = nil
+	a.mu.Unlock()
+	a.log.Info("the customer who spoke over the last of the closing line made no do-not-call request; "+
+		"running the armed action now", "turn", done.Turn)
+	armed()
+	return true
 }
 
 func (a *callActions) isAssistantShape() bool {
@@ -548,6 +651,11 @@ func (a *callActions) Hangup(ctx context.Context, request flow.HangupRequest) (f
 			// The caller is being put through; saying the call is over would
 			// contradict that. Told so, the model says at most a short line.
 			return flow.Failed("CALL_ENDING", a.endingHint(true)), nil
+		}
+		if a.isHearingOut() {
+			// The end of this response ends the call (onHeardOut), not the
+			// hangup: a call after it may still report the request.
+			return flow.Succeeded(nil, ""), nil
 		}
 		if a.refuseBareHangup() {
 			return flow.Failed("CALL_ENDING", a.interruptedHangupHint()), nil
@@ -667,6 +775,7 @@ func (a *callActions) runAtCap(generation int) {
 	isLineSpoken := a.isLineSpoken
 	isSilent := a.isSilentEnding
 	interruptions := a.interruptions
+	isHearingOut := a.isHearingOutLocked()
 	if isStillArmed {
 		a.armed = nil
 	}
@@ -678,6 +787,9 @@ func (a *callActions) runAtCap(generation int) {
 	case isSilent:
 		a.log.Warn("running an armed action at the cap; the audio queued before the call's " +
 			"silent ending had not finished playing")
+	case isHearingOut:
+		a.log.Info("the customer who spoke over the last of the closing line was heard out to the cap; " +
+			"running the armed action")
 	case interruptions >= 2:
 		a.log.Info("the cap frozen at the second interruption ran out; running the armed action",
 			"interruptions", interruptions)
@@ -1086,13 +1198,26 @@ func (a *callActions) disarm() {
 // A silent ending (markSilent) is not run here, nor by a barge-in or an
 // acknowledgement: it has no line to hear, and its own watch runs it once the
 // queue has drained (endOnceHeard), which every playback end implies.
+//
+// On an engine whose client holds speech (openai, backchannel_hold.go) the line
+// plays on under a customer who speaks over its last words, and this is where
+// their wait begins (hearOutLocked, #1245).
 func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
+	isHeldSpeech := a.canHearOut() && a.session.isHoldingSpeech()
 	a.mu.Lock()
 	isAfterGoodbye := a.goodbyeTurn != 0 && turn > a.goodbyeTurn
 	if a.armed == nil || a.isSilentEnding || turn <= a.armedInTurn ||
 		(a.isInterrupted && !hasAudio && !isAfterGoodbye) ||
-		(a.isLineOwed && !a.isLineSpoken && !hasAudio) || turn <= a.notLineThrough {
+		(a.isLineOwed && !a.isLineSpoken && !hasAudio) || turn <= a.notLineThrough ||
+		a.isHearingOutLocked() {
 		a.mu.Unlock()
+		return
+	}
+	if isHeldSpeech {
+		a.hearOutLocked(turn)
+		a.mu.Unlock()
+		a.log.Info("the closing line played out while the customer was speaking; hearing them out before the call ends",
+			"turn", turn)
 		return
 	}
 	armed := a.armed
@@ -1248,8 +1373,12 @@ func (a *callActions) askForLineAgain(line string) {
 }
 
 // onTurnEnd is a TURN_DONE for the armed ending: onTurnDone, or onTurnDropped
-// for a turn the session dropped unheard.
+// for a turn the session dropped unheard. While a customer is heard out it is
+// neither (onHeardOut).
 func (a *callActions) onTurnEnd(done Event) {
+	if a.onHeardOut(done) {
+		return
+	}
 	if done.IsDropped {
 		a.onTurnDropped(done.Turn)
 		return
@@ -1315,7 +1444,9 @@ func (a *callActions) capAfterLineAskLocked() time.Duration {
 // and the line has not been said. 1.5 s is the last phrase or two of a
 // goodbye: short enough that a question cannot have been cut off in the middle
 // of the line, long enough to cover the lag between the caller starting to
-// answer and the detector reporting it.
+// answer and the detector reporting it. On a campaign call the customer is heard
+// out first (hearOutLocked, #1245): a sales call's line is short, so much of it
+// is these 1.5 s, and "don't call again" falls there as easily as "bye now".
 const closingTailAck = 1500 * time.Millisecond
 
 // onBargeIn decides what the caller taking the floor means for an armed ending.
@@ -1350,7 +1481,9 @@ const closingTailAck = 1500 * time.Millisecond
 //
 //   - At most closingTailAck: the caller is answering the goodbye ("bye now").
 //     That is what this exists for: the detector reports speech, the playback
-//     watch is superseded, and PLAYBACK_DONE never arrives. Act now.
+//     watch is superseded, and PLAYBACK_DONE never arrives. Act now, unless a
+//     campaign call's customer may be asking not to be called again: they are
+//     heard out first, and the call ends after that (hearOutLocked, #1245).
 //   - More: the caller cut in on the line, with a question (#147: "wait, what's
 //     the trial offer?" 2.3 s into a 9 s line, and the call was ended on it).
 //     The flush and truncation the barge-in does proceed, the line no longer
@@ -1381,6 +1514,7 @@ const closingTailAck = 1500 * time.Millisecond
 // to them is played, and the ending runs on its playback or at the cap.
 func (a *callActions) onBargeIn(cut Event) {
 	unplayed, played := cut.Unplayed, cut.Played
+	canHearOut := a.canHearOut()
 	a.mu.Lock()
 	if a.armed != nil && a.goodbyeTurn != 0 && unplayed > closingTailAck {
 		// The caller cut in on the goodbye with more than a tail left: what
@@ -1452,6 +1586,14 @@ func (a *callActions) onBargeIn(cut Event) {
 		a.logLaterInterruption(count, cut, capIn)
 		return
 	}
+	if canHearOut {
+		a.hearOutLocked(cut.Turn)
+		a.mu.Unlock()
+		a.log.Info("the customer spoke over the last of the closing line; hearing them out before the call ends",
+			"unplayedMs", unplayed.Milliseconds(), "playedMs", played.Milliseconds(),
+			"turn", cut.Turn, "isByProvider", cut.IsByProvider)
+		return
+	}
 	armed := a.armed
 	a.armed = nil
 	a.mu.Unlock()
@@ -1471,9 +1613,13 @@ func (a *callActions) onBargeIn(cut Event) {
 // is the model's reply to the acknowledgement, which on qwen was as bad as a
 // made-up "[系统提示] 本轮通话已结束" read out to the caller. A first cut of a
 // line still being generated leaves the line owed and changes nothing here
-// (#493). Called on the session's goroutine, which an ending must not hold, so
-// it runs on its own, as it does from the cap's timer.
+// (#493). Nor does an acknowledgement end the call when a customer who is being
+// heard out (hearOutLocked) has begun to speak again. Called on the session's
+// goroutine, which an ending must not hold, so it runs on its own, as it does
+// from the cap's timer.
 func (a *callActions) onCutAcknowledged(cut Event) {
+	// The acknowledgement's own utterance is not marked final yet.
+	isSpeakingAgain := a.session.utterancesWithoutFinal() > 1
 	a.mu.Lock()
 	if a.armed == nil || a.isSilentEnding || cut.Turn == 0 || cut.Turn <= a.armedInTurn {
 		a.mu.Unlock()
@@ -1487,7 +1633,7 @@ func (a *callActions) onCutAcknowledged(cut Event) {
 		a.isLineOwed = false
 		a.isLineSaidByRule = true
 	}
-	if !a.isLineSaidByRule {
+	if !a.isLineSaidByRule || (a.isHearingOutLocked() && isSpeakingAgain) {
 		a.mu.Unlock()
 		return
 	}
@@ -1497,6 +1643,23 @@ func (a *callActions) onCutAcknowledged(cut Event) {
 	a.log.Info("the cut over the closing line was only an acknowledgement and the line counts as said; "+
 		"running the armed action now", "turn", cut.Turn, "isByProvider", cut.IsByProvider)
 	go armed()
+}
+
+// onSpeechDeclined ends the call of a customer who is being heard out and whose
+// words, held until the line had played out, were only an acknowledgement
+// (onPlaybackDone): the session declined them, so no response will. Not when
+// they have begun to speak again.
+func (a *callActions) onSpeechDeclined(isSpeakingAgain bool) {
+	a.mu.Lock()
+	if !a.isHearingOutLocked() || isSpeakingAgain {
+		a.mu.Unlock()
+		return
+	}
+	armed := a.armed
+	a.armed = nil
+	a.mu.Unlock()
+	a.log.Info("the words over the last of the closing line were only an acknowledgement; running the armed action now")
+	armed()
 }
 
 // interruptLocked counts a cut over the armed ending as an interruption and

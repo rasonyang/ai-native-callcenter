@@ -897,6 +897,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// (#1186).
 					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt)
 					guard.onBackchannel()
+					actions.onSpeechDeclined(session.isAwaitingCallerWords(finalsRead))
 					o.onAssistantRecognised(ctx, event.assistantShape, &assistant, session, runtime,
 						actions, log)
 				} else if event.IsFinal {
@@ -1032,6 +1033,12 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				if actions.isSettlingHandover() {
 					// The caller was told they are being put through and
 					// hears nothing until the switch settles it.
+					continue
+				}
+				if actions.isTailCutNow() {
+					// The customer spoke over the last of the closing line:
+					// nothing is asked for, and the ending's cap bounds the
+					// wait (#1245).
 					continue
 				}
 				if isLimitWaiting {
