@@ -196,11 +196,15 @@ func (t *turnTimer) onFirstFrame() (totalMs, providerMs int64, ok bool) {
 
 // recordTurnLatency publishes one turn's numbers to the histogram and the log.
 // The log line is what makes a single phone call analysable from logs/ alone.
-func recordTurnLatency(log *slog.Logger, providerName string, totalMs, providerMs int64) {
-	obs.RecordTurnLatency(providerName, totalMs)
-	obs.RecordProviderFirstAudio(providerName, providerMs)
+// A turn played from a clip (#382) is logged and not counted: the histograms
+// are about turns the model makes.
+func recordTurnLatency(log *slog.Logger, providerName string, totalMs, providerMs int64, isClip bool) {
+	if !isClip {
+		obs.RecordTurnLatency(providerName, totalMs)
+		obs.RecordProviderFirstAudio(providerName, providerMs)
+	}
 	log.Info("turn latency",
-		"totalMs", totalMs, "providerMs", providerMs, "provider", providerName)
+		"totalMs", totalMs, "providerMs", providerMs, "provider", providerName, "isClip", isClip)
 }
 
 // recordTurnUnanswered publishes a caller turn the engine never answered

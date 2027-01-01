@@ -231,6 +231,16 @@ type Profile struct {
 	// Unlike the traits above it is read by aicall, not by a client.
 	TranscriptLeadsAudio bool
 
+	// PlaysClosingLineFromClip means a fixed closing line entered through a
+	// tool is played by the platform from a recording this engine made of it,
+	// instead of being asked for in a second turn (aicall, closing_clip.go,
+	// #382). It needs an engine that says a line word for word in a session of
+	// its own, sounds the same there as in a conversation, stays quiet after a
+	// tool result that asks for no turn, and takes the echo of a line it does
+	// not know for the caller no more often than that of its own. Measured on
+	// qwen alone (qwen-findings W-Q26). Read by aicall, not by a client.
+	PlaysClosingLineFromClip bool
+
 	// PinsModel means the client fixes the model itself, so AICC_PROVIDER_MODEL
 	// does not reach the engine. ApplyOverride then ignores the setting: Model
 	// keeps the value in use and the documented quota, which belongs to it,
@@ -376,6 +386,8 @@ func QwenProfile() Profile {
 		// Measured 2026-11-19 (#623 probes): the transcript came before the
 		// audio in all 43 responses (docs/design/02-ai-voice.md §5).
 		TranscriptLeadsAudio: true,
+		// Measured 2027-01-01 (qwen-findings W-Q26).
+		PlaysClosingLineFromClip: true,
 		// Documented for qwen-audio-3.1-realtime-flash in the Beijing region,
 		// which is this profile's endpoint and model: 60 connection
 		// establishments and 100,000 tokens (input and output) per minute, and
