@@ -598,18 +598,22 @@ func TestEventsAroundAResumeAreOnTheStayTheyHappenedIn(t *testing.T) {
 		}, []string{timedOut, "support join 60 bridge - left 90 cause Cancel/TIMEOUT wait 29",
 			"support join 120 bridge 130 left 250 cause Terminated/ wait 10"},
 			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 10000", "LEFT 130000"}},
-		// The row of the bridge waits for the member list, which tells the resume.
+		// The row of the bridge is written at once, with the wait the bridge carried:
+		// that from the first join. The member list moves the stay's bridge alone.
 		{"the bridge heard, its resume missed", func(r *requeued) {
 			r.timeOut()
 			r.bridged(70, 10, "s1", "support", r.phone)
+			if rows := r.journey.written(); !slices.Contains(rows, "BRIDGED 60000") {
+				r.t.Errorf("rows during the conversation %q, want the bridge's", rows)
+			}
 			r.listsResumed("s1", "support", 10, 60, 70, "Answered")
 			r.adopt(80, r.trunk)
 			r.c.ReconcileWaiting(r.t.Context())
 			r.c.ReconcileWaiting(r.t.Context())
 			r.wantNobodyWaiting("after the member list")
 			r.over(10, "s1", "support")
-		}, []string{timedOut, resumed}, []string{"ABANDONED 30000", "BRIDGED 10000", "LEFT 190000"}},
-		// Nothing tells the time of the resume: the row is written at the end.
+		}, []string{timedOut, resumed}, []string{"ABANDONED 30000", "BRIDGED 60000", "LEFT 190000"}},
+		// Nothing tells the time of the resume.
 		{"the bridge heard, its resume missed and never listed", func(r *requeued) {
 			r.timeOut()
 			r.bridged(70, 10, "s1", "support", r.phone)
@@ -627,7 +631,17 @@ func TestEventsAroundAResumeAreOnTheStayTheyHappenedIn(t *testing.T) {
 			r.over(10, "s1", "support")
 		}, []string{timedOut, "support join 60 bridge - left 90 cause Cancel/TIMEOUT wait 29",
 			"support join 120 bridge 130 left 250 cause Terminated/ wait 10"},
-			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 10000", "LEFT 130000"}},
+			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 120000", "LEFT 130000"}},
+		// The end of the second passage has taken the time of its resume with it, and
+		// no member list tells of another.
+		{"resumed and timed out again, the bridge after it", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.left(90, 60, "s1", "support", "Cancel", "TIMEOUT")
+			r.bridged(130, 10, "s1", "support", r.phone)
+			r.over(10, "s1", "support")
+		}, []string{timedOut, "support join 60 bridge 130 left 250 cause Terminated/ wait 69"},
+			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 120000", "LEFT 240000"}},
 		// The controls: nothing changes.
 		{"joined again under a new member id", func(r *requeued) {
 			r.timeOut()
@@ -662,6 +676,54 @@ func TestEventsAroundAResumeAreOnTheStayTheyHappenedIn(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// bridgeBeingHandled is the queues of a caller whose bridge is being handled: it
+// calls during once, after the bridge is placed and before the call has it.
+type bridgeBeingHandled struct {
+	supportAndSecondQueue
+	during func()
+}
+
+func (q *bridgeBeingHandled) QueueByName(ctx context.Context, name string) (QueueSummary, bool) {
+	if during := q.during; during != nil {
+		q.during = nil
+		during()
+	}
+	return q.supportAndSecondQueue.QueueByName(ctx, name)
+}
+
+// The member list is handled while the bridge whose resume was missed is. The
+// bridge is on its stay before the list looks for it, so it is moved (#1235).
+func TestABridgeHandledAlongWithTheMemberListIsOnTheResumedStay(t *testing.T) {
+	t.Parallel()
+	r := newRequeued(t)
+	r.timeOut()
+	r.adopt(65, r.trunk)
+	r.listsResumed("s1", "support", 10, 60, 70, "Answered")
+	reconciled := make(chan struct{})
+	r.c.AttachQueues(&bridgeBeingHandled{during: func() {
+		go func() {
+			defer close(reconciled)
+			r.c.ReconcileWaiting(context.Background())
+		}()
+		// It has to wait for the bridge. The time only lets it finish when it does not.
+		select {
+		case <-reconciled:
+			t.Error("the member list was handled in the middle of the bridge")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}})
+	r.bridged(70, 10, "s1", "support", r.phone)
+	<-reconciled
+	r.over(10, "s1", "support")
+	want := []string{
+		"support join 10 bridge - left 40 cause Cancel/TIMEOUT wait 30",
+		"support join 60 bridge 70 left 250 cause Terminated/ wait 10",
+	}
+	if got := r.stays(); !slices.Equal(got, want) {
+		t.Errorf("stays\n got %s\nwant %s", strings.Join(got, "\n     "), strings.Join(want, "\n     "))
 	}
 }
 

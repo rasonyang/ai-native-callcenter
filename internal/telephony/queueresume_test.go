@@ -425,11 +425,12 @@ func TestABridgeOfACallerWhoResumedInANewCallIsOnTheResumedStay(t *testing.T) {
 			t.Errorf("waiting line = %+v, want nobody", line)
 		}
 
-		// The rows are written in the background, in no order.
+		// The rows are written in the background, in no order. That of the bridge was
+		// written before the resume was known, with the wait from the first join.
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		slices.Sort(ledger.rows)
-		want := []string{"support-zh ABANDONED 30000", "support-zh BRIDGED 12000", "support-zh JOINED 0", "support-zh LEFT 42000"}
+		want := []string{"support-zh ABANDONED 30000", "support-zh BRIDGED 72000", "support-zh JOINED 0", "support-zh LEFT 42000"}
 		if !slices.Equal(ledger.rows, want) {
 			t.Errorf("queue_events = %q, want %q", ledger.rows, want)
 		}

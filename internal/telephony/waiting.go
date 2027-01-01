@@ -146,14 +146,29 @@ func (ev SwitchEvent) isSinceResume(at time.Time) bool {
 	if ev.Kind != KindQueueMemberLeft {
 		return !ev.OccurredAt.Before(at)
 	}
-	left := ev.LeftAt
-	if left.IsZero() {
-		left = ev.OccurredAt
-	}
+	left := ev.leftAt()
 	if ev.Cause == "Cancel" && !ev.JoinedAt.IsZero() && left.Unix() <= at.Unix() {
 		return sameJoin(ev.JoinedAt, at)
 	}
 	return left.Unix() >= at.Unix()
+}
+
+// isAfterStart reports whether a queue event without the time of a resume happened
+// after the resumed stay that began at at (Call.queueStayOf). An end in the second
+// the stay began is not after it: placeResumed has left it to the stay before.
+func (ev SwitchEvent) isAfterStart(at time.Time) bool {
+	if ev.Kind != KindQueueMemberLeft {
+		return !ev.OccurredAt.Before(at)
+	}
+	return ev.leftAt().Unix() > at.Unix()
+}
+
+// leftAt is when a member-queue-end says the caller left.
+func (ev SwitchEvent) leftAt() time.Time {
+	if ev.LeftAt.IsZero() {
+		return ev.OccurredAt
+	}
+	return ev.LeftAt
 }
 
 // join records a caller entering a queue, reporting false when that channel
@@ -447,6 +462,10 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 			if c.InstanceID != "" && member.InstanceID != c.InstanceID {
 				continue
 			}
+			// One step against every event: a bridge being handled is on its stay
+			// before its resume is looked for there (#1235). The switch is read
+			// before, and the caller restored after, without the lock.
+			c.handleMu.Lock()
 			joined := c.waiting.placeResumed(SwitchEvent{
 				Kind:            KindQueueMemberJoined,
 				Queue:           member.Queue,
@@ -459,8 +478,8 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 			})
 			if joined.IsResumed {
 				c.moveBridgeToResume(joined)
-				c.writeHeldBridges(ctx, joined.MemberChannelID, joined.QueueStayID)
 			}
+			c.handleMu.Unlock()
 			if !member.IsWaiting() {
 				continue
 			}
@@ -492,66 +511,11 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 }
 
 // moveBridgeToResume puts right a bridge that was heard while its resume was not:
-// it has the time of the first join, and went to a stay from before the resume.
+// it has the time of the first join, and went to a stay from before the resume. The
+// caller holds handleMu.
 func (c *Coordinator) moveBridgeToResume(resume SwitchEvent) {
 	if callID, ok := c.registry.CallForChannel(resume.MemberChannelID); ok {
 		_ = c.registry.Do(callID, func(call *Call) { call.moveBridgeToResume(resume) })
-	}
-}
-
-// heldBridge is a bridge whose BRIDGED row is not written yet.
-type heldBridge struct {
-	ev      SwitchEvent
-	queueID uuid.UUID
-	callID  *uuid.UUID
-	agentID *uuid.UUID
-}
-
-// heldBridges holds the rows of bridges whose resume was missed
-// (Call.isOfMissedResume), by the member's channel. A queue_events row is never
-// changed once written, so it waits for the member listing to tell the time of the
-// resume, and no longer than the end of the stay or the hangup of the channel. The
-// event consumer and ReconcileWaiting both use it.
-type heldBridges struct {
-	mu        sync.Mutex
-	byChannel map[string][]heldBridge
-}
-
-func (h *heldBridges) hold(b heldBridge) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.byChannel == nil {
-		h.byChannel = map[string][]heldBridge{}
-	}
-	h.byChannel[b.ev.MemberChannelID] = append(h.byChannel[b.ev.MemberChannelID], b)
-}
-
-// take removes the rows held for a channel's stay, or for all its stays when
-// stayID is empty.
-func (h *heldBridges) take(channelID, stayID string) (taken []heldBridge) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var kept []heldBridge
-	for _, b := range h.byChannel[channelID] {
-		if stayID == "" || b.ev.QueueStayID == stayID {
-			taken = append(taken, b)
-		} else {
-			kept = append(kept, b)
-		}
-	}
-	if len(kept) > 0 {
-		h.byChannel[channelID] = kept
-	} else {
-		delete(h.byChannel, channelID)
-	}
-	return taken
-}
-
-// writeHeldBridges writes the held rows with the time of the resume, or as the
-// bridge was heard when no listing told of one.
-func (c *Coordinator) writeHeldBridges(ctx context.Context, channelID, stayID string) {
-	for _, b := range c.heldBridges.take(channelID, stayID) {
-		c.cdr.queueEvent(ctx, c.waiting.placeResumed(b.ev), b.queueID, b.callID, b.agentID)
 	}
 }
 

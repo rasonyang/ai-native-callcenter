@@ -495,37 +495,26 @@ func (c *Call) moveBridgeToResume(resume SwitchEvent) {
 	}
 }
 
-// isOfMissedResume reports whether a bridge shows that a resume was missed: the
-// wait it names was given up before it, or began before this call, in the call the
-// caller hung up. Only a resume leads from there to a bridge. The joined time is in
-// whole seconds.
-func (c *Call) isOfMissedResume(ev SwitchEvent) bool {
-	if ev.Kind != KindQueueBridgeStart || ev.QueueStayID == "" || ev.IsResumed {
-		return false
-	}
-	i := slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool { return s.StayID == ev.QueueStayID && !s.IsResumed })
-	if i < 0 {
-		return !ev.JoinedAt.IsZero() && ev.JoinedAt.Unix() < c.CreatedAt.Unix()
-	}
-	stay := c.QueueStays[i]
-	return stay.Cause == "Cancel" && !stay.LeftAt.IsZero() && !stay.LeftAt.After(ev.OccurredAt)
-}
-
 // queueStayOf is the stay a queue event belongs to: the one with the event's id,
 // as in the waiting line (WaitingLine.leave), opened from the event when its join
 // was missed. Of several stays with that id an event of a resumed passage means the
-// one with its joined time, and any other event the one that is not resumed: the
-// first, whose end may come after the resume is known (#1235). Only an event that
-// names no stay, which is a bridge read off the switch's channels (replayBridge),
-// is placed by its joined time (QueueStay).
+// one with its joined time. Any other event means the latest that had begun when it
+// happened: the time of a resume is forgotten with the end of its passage
+// (WaitingLine.placeResumed), and an end from before a resume may come after it
+// (#1235). Only an event that names no stay, which is a bridge read off the switch's
+// channels (replayBridge), is placed by its joined time (QueueStay).
 func (c *Call) queueStayOf(ev SwitchEvent) *QueueFacts {
 	if ev.QueueStayID == "" {
 		return c.QueueStay(ev.Queue, ev.JoinedAt)
 	}
 	find := func() *QueueFacts {
 		for i := len(c.QueueStays) - 1; i >= 0; i-- {
-			if s := &c.QueueStays[i]; s.StayID == ev.QueueStayID && s.IsResumed == ev.IsResumed &&
-				(!ev.IsResumed || s.JoinedAt.Equal(ev.JoinedAt)) {
+			s := &c.QueueStays[i]
+			if s.StayID != ev.QueueStayID {
+				continue
+			}
+			if (ev.IsResumed && s.IsResumed && s.JoinedAt.Equal(ev.JoinedAt)) ||
+				(!ev.IsResumed && (!s.IsResumed || ev.isAfterStart(s.JoinedAt))) {
 				return s
 			}
 		}
