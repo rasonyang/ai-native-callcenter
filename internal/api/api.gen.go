@@ -4050,7 +4050,7 @@ type WebhookDeliveryList struct {
 	Items []WebhookDelivery `json:"items"`
 }
 
-// WebhookFilter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence.
+// WebhookFilter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). One exception: a first delivery that was never attempted is removed when the call's lead is no longer one that leadIntent lists. Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence.
 type WebhookFilter struct {
 	CallType *[]CallType `json:"callType,omitempty"`
 
@@ -4059,8 +4059,11 @@ type WebhookFilter struct {
 	DID        *[]string             `json:"did,omitempty"`
 
 	// IsContained Calls the bot handled without ever reaching a person.
-	IsContained *[]bool               `json:"isContained,omitempty"`
-	QueueID     *[]openapi_types.UUID `json:"queueId,omitempty"`
+	IsContained *[]bool `json:"isContained,omitempty"`
+
+	// LeadIntent The lead the call ends up with (CampaignLeadIntent). A call that holds no lead, or belongs to no campaign, matches no leadIntent filter. While a call's lead is being judged its first delivery is held, and the verdict decides: the call is sent when its final lead is listed and not sent when it is not. If no verdict comes in time, the declared lead stands.
+	LeadIntent *[]CampaignLeadIntent `json:"leadIntent,omitempty"`
+	QueueID    *[]openapi_types.UUID `json:"queueId,omitempty"`
 
 	// Status CDR status: ANSWERED, NO_ANSWER, BUSY, FAILED.
 	Status *[]string `json:"status,omitempty"`
@@ -4073,7 +4076,7 @@ type WebhookSubscription struct {
 	// FailedDeliveryCount How many FAILED deliveries still kept were created after the newest DELIVERED delivery still kept, or all FAILED deliveries still kept when none is DELIVERED. Covers only the deliveries still kept, because delivered and failed rows are swept after different retention windows. A PENDING delivery that has been attempted is not a failure yet and does not count. Read-only: derived when read, not stored.
 	FailedDeliveryCount int `json:"failedDeliveryCount"`
 
-	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence.
+	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). One exception: a first delivery that was never attempted is removed when the call's lead is no longer one that leadIntent lists. Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence.
 	Filter WebhookFilter `json:"filter"`
 
 	// HasAuthToken Whether a token is configured. The token itself is never served; this says only whether there is one, so a screen can show a subscription that would reach an endpoint with no credential at all.
@@ -4107,7 +4110,7 @@ type WebhookSubscriptionWrite struct {
 	// AuthToken The customer's own credential, presented as `Authorization: Bearer <token>` on every delivery. It is theirs, not one of this deployment's own API keys, which point the other way and must never be used here.
 	AuthToken *string `json:"authToken,omitempty"`
 
-	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence.
+	// Filter Which finished calls this subscription wants. A key present means the CDR's field must be one of the listed values; keys are ANDed; an absent key does not constrain, so {} means every call. The filter decides until the subscription has a delivery for a call; from then on it is sent every later revision of that call, whether or not the filter matches it, so what it holds is never left out of date (webhooks.cdrDelivery). One exception: a first delivery that was never attempted is removed when the call's lead is no longer one that leadIntent lists. Deliberately not an expression language: the keys are a closed list checked when the subscription is written, because a filter validated at delivery time is discovered as a customer receiving silence.
 	Filter    *WebhookFilter `json:"filter,omitempty"`
 	IsEnabled *bool          `json:"isEnabled,omitempty"`
 	Name      string         `json:"name"`

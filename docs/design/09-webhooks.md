@@ -73,6 +73,14 @@ what the correction exists to prevent. The ordinary case is a call the bot hande
 row says `NO_ANSWER` with no `missedReason` (03 §3), and a subscription on `["NO_ANSWER"]` has to
 hear that a person took it.
 
+**One exception: a first delivery nobody has been sent is dropped when the lead says so (#1178).**
+For a subscription whose filter names `leadIntent`, a revision 1 that was never attempted is removed
+when the lead the call now holds is not listed (`DropUnsentWebhookDelivery`). It matters for a call
+whose lead is judged: its delivery is queued held (design 10 §11.1), and a declared `HIGH` whose
+verdict made it `NONE` must not reach a subscription on `["HIGH"]`. The receiver was told nothing, so
+nothing it holds goes out of date. At the deadline no verdict came and the declared lead stands, so the
+held delivery goes out as queued.
+
 **`revision` is what makes the correction usable.** A second delivery for one `callId` is
 useless if the receiver cannot tell it from the first, or tell which is newer. Each delivery
 carries `revision` (1, 2, …) and the customer's rule is **last revision wins per `callId`**.
@@ -157,8 +165,9 @@ The fields are the CDR's own.
 ```
 
 A key present means the CDR's field must be in the list; keys are ANDed; an absent key does
-not constrain. Filterable: `callType`, `did`, `queueId`, `status`, `isContained` and `campaignId`
-(a call placed for none matches no campaign filter).
+not constrain. Filterable: `callType`, `did`, `queueId`, `status`, `isContained`, `campaignId`
+(a call placed for none matches no campaign filter) and `leadIntent` (the lead the call ends up with,
+§2.1; a call that holds none, or belongs to no campaign, matches no lead filter).
 
 **No expression language** — no JSONPath, no CEL, no `"talkSec > 30"`. The repository's stated
 taste is that everything checkable is validated at load rather than mid-flight; an expression

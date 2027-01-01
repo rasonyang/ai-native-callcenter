@@ -172,6 +172,16 @@ SET payload = $3, next_attempt_at = coalesce(sqlc.narg('next_attempt_at')::times
 WHERE subscription_id = $1 AND call_id = $2 AND status = 'PENDING' AND attempt_count = 0
 RETURNING *;
 
+-- DropUnsentWebhookDelivery removes a call's first delivery while nobody has
+-- been sent it, for a subscription whose leadIntent filter does not list the
+-- lead the call ended up with. Only revision 1 qualifies: a later one corrects
+-- what the receiver was already sent. attempt_count = 0 excludes a claimed row
+-- the same way ReplacePendingWebhookDelivery does.
+-- name: DropUnsentWebhookDelivery :execrows
+DELETE FROM webhook_deliveries
+WHERE subscription_id = $1 AND call_id = $2 AND revision = 1
+  AND status = 'PENDING' AND attempt_count = 0;
+
 -- ClaimDueWebhookDeliveries takes the oldest work that is due. FOR UPDATE SKIP
 -- LOCKED so more than one worker — or one worker with more than one goroutine
 -- — never hands the same delivery to a customer twice.

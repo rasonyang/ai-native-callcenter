@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -170,6 +171,17 @@ func decodeSubscription(w http.ResponseWriter, r *http.Request) (store.WebhookSu
 			map[string]any{"field": "filter", "key": unknown[0]})
 		return store.WebhookSubscriptionWrite{}, false
 	}
+	// A lead the contract does not list is a filter that can never match.
+	if body.Filter != nil && body.Filter.LeadIntent != nil {
+		for _, lead := range *body.Filter.LeadIntent {
+			if !lead.Valid() {
+				writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed,
+					fmt.Sprintf("leadIntent has no value %q", string(lead)),
+					map[string]any{"field": "filter", "key": "leadIntent"})
+				return store.WebhookSubscriptionWrite{}, false
+			}
+		}
+	}
 	if body.Name == "" {
 		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed,
 			"a name is required", map[string]any{"field": "name"})
@@ -240,6 +252,11 @@ func storeFilter(in api.WebhookFilter) store.WebhookFilter {
 	if in.CampaignID != nil {
 		out.CampaignID = *in.CampaignID
 	}
+	if in.LeadIntent != nil {
+		for _, lead := range *in.LeadIntent {
+			out.LeadIntent = append(out.LeadIntent, campaign.LeadIntent(lead))
+		}
+	}
 	return out
 }
 
@@ -271,6 +288,13 @@ func apiFilter(in store.WebhookFilter) api.WebhookFilter {
 	if len(in.CampaignID) > 0 {
 		campaigns := in.CampaignID
 		out.CampaignID = &campaigns
+	}
+	if len(in.LeadIntent) > 0 {
+		leads := make([]api.CampaignLeadIntent, 0, len(in.LeadIntent))
+		for _, lead := range in.LeadIntent {
+			leads = append(leads, api.CampaignLeadIntent(lead))
+		}
+		out.LeadIntent = &leads
 	}
 	return out
 }

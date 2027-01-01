@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/store/queries"
 )
 
@@ -43,6 +44,9 @@ type WebhookFilter struct {
 	Status      []string    `json:"status,omitempty"`
 	IsContained []bool      `json:"isContained,omitempty"`
 	CampaignID  []uuid.UUID `json:"campaignId,omitempty"`
+	// LeadIntent is matched against the lead the call ends up with, so it also
+	// decides a first delivery held for a verdict (enqueueFor).
+	LeadIntent []campaign.LeadIntent `json:"leadIntent,omitempty"`
 }
 
 // webhookFilterKeys is that closed list, spelled as it travels on the wire.
@@ -51,7 +55,7 @@ type WebhookFilter struct {
 // docs/openapi.json, which declares `additionalProperties: false`; the
 // contract states the closed list and this is what enforces it at runtime.
 // TestTheFilterKeysAreTheOnesTheContractDeclares joins the two.
-var webhookFilterKeys = []string{"callType", "did", "queueId", "status", "isContained", "campaignId"}
+var webhookFilterKeys = []string{"callType", "did", "queueId", "status", "isContained", "campaignId", "leadIntent"}
 
 func WebhookFilterKeys() []string { return slices.Clone(webhookFilterKeys) }
 
@@ -91,6 +95,9 @@ func (f WebhookFilter) Matches(cdr CDR) bool {
 			return false
 		}
 	}
+	if !f.matchesLead(cdr) {
+		return false
+	}
 	if len(f.QueueID) > 0 {
 		// A call that never reached a queue matches no queue filter. Said
 		// explicitly rather than left to a nil dereference.
@@ -99,6 +106,12 @@ func (f WebhookFilter) Matches(cdr CDR) bool {
 		}
 	}
 	return true
+}
+
+// matchesLead reports whether the filter's leadIntent, if it names any, lists
+// the call's lead. A call that holds no lead matches none, NONE included.
+func (f WebhookFilter) matchesLead(cdr CDR) bool {
+	return len(f.LeadIntent) == 0 || slices.Contains(f.LeadIntent, cdr.LeadIntent)
 }
 
 // WebhookSubscription is a place finished calls are delivered to.
@@ -358,9 +371,10 @@ func (w *WebhookStore) Sweep(ctx context.Context, deliveredBefore, failedBefore 
 // inside the caller's transaction. The filter chooses the calls a subscription
 // is told of, not the revisions: one that has a delivery for this call gets
 // every later row, matching or not, or it would keep a row that is no longer
-// true (#1042).
+// true (#1042). The exception is a first delivery nobody was sent: it is
+// dropped when the filter names leadIntent and the call's lead is not listed.
 //
-// Two outcomes per subscription (design 09 §2.1). A delivery that has never
+// Otherwise two outcomes per subscription (design 09 §2.1). A delivery that has never
 // been attempted is PENDING with attempt_count 0 and has its payload replaced,
 // so the customer only ever hears the corrected story. Anything else enqueues
 // the next revision under a new delivery_id: no row yet, one already DELIVERED
@@ -402,6 +416,22 @@ func enqueueFor(ctx context.Context, q *queries.Queries, cdr CDR, hold *time.Tim
 		}
 		if !sub.HasDelivery && !filter.Matches(cdr) {
 			continue
+		}
+		// A first delivery nobody has been sent is decided by the lead the call
+		// holds now: a declared HIGH whose verdict made it NONE is not sent to
+		// a subscription on ["HIGH"]. Once one was attempted, none is dropped
+		// and the subscription hears of the change (#1042).
+		if sub.HasDelivery && !filter.matchesLead(cdr) {
+			dropped, err := q.DropUnsentWebhookDelivery(ctx, queries.DropUnsentWebhookDeliveryParams{
+				SubscriptionID: sub.SubscriptionID,
+				CallID:         cdr.CallID,
+			})
+			if err != nil {
+				return fmt.Errorf("drop unsent delivery: %w", err)
+			}
+			if dropped > 0 {
+				continue
+			}
 		}
 		replaced, err := q.ReplacePendingWebhookDelivery(ctx, queries.ReplacePendingWebhookDeliveryParams{
 			SubscriptionID: sub.SubscriptionID,

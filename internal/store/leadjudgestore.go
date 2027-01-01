@@ -263,7 +263,8 @@ func settleJudgedLead(ctx context.Context, q *queries.Queries, row queries.Campa
 // releaseJudgedDeliveries rebuilds the call's webhook payload from the ledger
 // row and the settled attempt and queues it due now: a delivery still held
 // unattempted has its payload replaced, as a fuller CDR's would be, and goes
-// out at once with the final lead.
+// out at once with the final lead, or is dropped when the subscription's
+// leadIntent does not list that lead.
 func releaseJudgedDeliveries(ctx context.Context, q *queries.Queries, row queries.CampaignAttempt) error {
 	cdrRow, err := q.GetCDR(ctx, row.CallID)
 	if errors.Is(err, pgx.ErrNoRows) {
