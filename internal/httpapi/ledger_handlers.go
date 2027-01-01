@@ -327,6 +327,22 @@ func (s *Server) ListDispositions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+// agentDayWindow is GET /reports/me's default window: today's first instant in the
+// deployment's time zone (AICC_TIME_ZONE), to now, rather than to tomorrow's
+// midnight — occupancy over a day that has not happened yet is not a number
+// anybody wants to read. Given bounds are used as they are.
+func (s *Server) agentDayWindow(from, to *time.Time) (time.Time, time.Time) {
+	now := s.now()
+	start := campaign.DayStart(now, 0, s.cfg.Location())
+	if from != nil {
+		start = *from
+	}
+	if to != nil {
+		return start, *to
+	}
+	return start, now
+}
+
 // GetMyDay serves the caller's own numbers for the day.
 //
 // The agent is the credential's. Somebody else's day is supervision, and the
@@ -336,18 +352,7 @@ func (s *Server) GetMyDay(w http.ResponseWriter, r *http.Request, params api.Get
 	if !ok {
 		return
 	}
-	// Today, unless asked otherwise: from local midnight to now rather than to
-	// midnight, because occupancy over a day that has not happened yet is not
-	// a number anybody wants to read.
-	now := time.Now()
-	from := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	to := now
-	if params.From != nil {
-		from = *params.From
-	}
-	if params.To != nil {
-		to = *params.To
-	}
+	from, to := s.agentDayWindow(params.From, params.To)
 
 	day, err := s.ledger.ReportAgentDay(r.Context(), agentID, from, to)
 	if err != nil {

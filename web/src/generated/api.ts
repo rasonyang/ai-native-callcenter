@@ -6904,7 +6904,7 @@ export interface operations {
     getMyDay: {
         parameters: {
             query?: {
-                /** @description RFC 3339 window start; defaults to local midnight. */
+                /** @description RFC 3339 window start; defaults to today's first instant in the deployment's time zone (AICC_TIME_ZONE). */
                 from?: string;
                 /** @description RFC 3339 window end; defaults to now. */
                 to?: string;
