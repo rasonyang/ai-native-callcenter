@@ -732,8 +732,9 @@ func TestAModelThatCannotAnswerQuietlySaysTheLine(t *testing.T) {
 func TestASlowToolThatEndsTheCall(t *testing.T) {
 	for _, hasOtherFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("hasOtherFirst=%v", hasOtherFirst), func(t *testing.T) {
-			release := make(chan struct{})
+			running, release := make(chan struct{}), make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				close(running)
 				<-release
 				_, _ = io.WriteString(w, `{"code":"0"}`)
 			}))
@@ -756,6 +757,7 @@ func TestASlowToolThatEndsTheCall(t *testing.T) {
 			}
 			c.call("fc_1", "book", `{}`)
 			c.ended()
+			<-running
 			if hasOtherFirst {
 				c.awaitAnswers(t, 1) // the tool is still running
 			} else {
