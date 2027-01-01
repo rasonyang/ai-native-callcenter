@@ -419,10 +419,14 @@ func (s QueueFacts) isWaitingAt(at time.Time) bool {
 
 // stayOfMember is the stay in queue name that a listed member is in: the one the
 // call has, or, its join having been missed, a new one with the switch's id and
-// join time, which is not on the call yet (#1229). A call with no stay at all was
-// adopted after its wait, and gets none.
+// join time, which is not on the call yet (#1229). A resumed member has the id of
+// the stay they resumed as well, so theirs is the one that began with the resume
+// (#1198). A call with no stay at all was adopted after its wait, and gets none.
 func (c *Call) stayOfMember(name string, m QueueMember) (stay QueueFacts, ok bool) {
-	i := slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool { return s.StayID == m.QueueStayID })
+	i := slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool {
+		return s.StayID == m.QueueStayID && s.IsResumed == m.IsResumed &&
+			(!m.IsResumed || sameJoin(s.JoinedAt, m.JoinedAt))
+	})
 	if i < 0 {
 		i = slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool {
 			return s.StayID == "" && s.Name == name && sameJoin(s.JoinedAt, m.JoinedAt)
@@ -431,16 +435,19 @@ func (c *Call) stayOfMember(name string, m QueueMember) (stay QueueFacts, ok boo
 	if i >= 0 {
 		return c.QueueStays[i], true
 	}
-	return QueueFacts{Name: name, StayID: m.QueueStayID, JoinedAt: m.JoinedAt}, len(c.QueueStays) > 0
+	return QueueFacts{Name: name, StayID: m.QueueStayID, IsResumed: m.IsResumed, JoinedAt: m.JoinedAt},
+		len(c.QueueStays) > 0
 }
 
 // isJoinOfBridged reports whether ev is a join that arrives after its stay's
 // bridge, which a reconnect found first (replayBridge): the caller no longer
-// waits, and the join does not put them back on the waiting line (#1229).
+// waits, and the join does not put them back on the waiting line (#1229). A resume
+// later than the bridge is not that join but a new wait under the same id (#1198).
 func (c *Call) isJoinOfBridged(ev SwitchEvent) bool {
 	return ev.Kind == KindQueueMemberJoined && ev.QueueStayID != "" &&
 		slices.ContainsFunc(c.QueueStays, func(s QueueFacts) bool {
-			return s.StayID == ev.QueueStayID && !s.BridgedAt.IsZero()
+			return s.StayID == ev.QueueStayID && !s.BridgedAt.IsZero() &&
+				(!ev.IsResumed || !ev.JoinedAt.After(s.BridgedAt))
 		})
 }
 

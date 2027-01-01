@@ -85,6 +85,14 @@ func (r *requeued) join(sec int, stayID, queue string) {
 	r.queueEvent(sec, SwitchEvent{Kind: KindQueueMemberJoined, Queue: queue, QueueStayID: stayID})
 }
 
+// resume is the caller getting their old place back, 49 ms into the second.
+func (r *requeued) resume(sec int, stayID, queue string) {
+	when := at(sec).Add(49 * time.Millisecond)
+	r.c.Handle(r.t.Context(), SwitchEvent{Kind: KindQueueMemberJoined, Queue: queue, QueueStayID: stayID,
+		IsResumed: true, JoinedAt: when, OccurredAt: when, ChannelID: r.trunk, MemberChannelID: r.trunk})
+	r.note(sec)
+}
+
 func (r *requeued) bridged(sec, joined int, stayID, queue, agentLeg string) {
 	r.queueEvent(sec, SwitchEvent{Kind: KindQueueBridgeStart, Queue: queue, QueueStayID: stayID,
 		JoinedAt: at(joined), AgentChannelID: agentLeg})
@@ -113,12 +121,20 @@ func (r *requeued) answeredFirst() {
 
 // lists puts a member on the switch's listing.
 func (r *requeued) lists(stayID, queue string, joined, bridged int, state string) {
-	bridgeEpoch := int64(0)
-	if bridged > 0 {
-		bridgeEpoch = at(bridged).Unix()
+	r.listsResumed(stayID, queue, joined, 0, bridged, state)
+}
+
+// listsResumed is lists for a member who got their old place back at resumed:
+// joined stays the first join. A time of 0 is one the switch has not set.
+func (r *requeued) listsResumed(stayID, queue string, joined, resumed, bridged int, state string) {
+	epoch := func(sec int) int64 {
+		if sec == 0 {
+			return 0
+		}
+		return at(sec).Unix()
 	}
-	r.rows = append(r.rows, fmt.Sprintf("%s|single_box|%s|%s|%s|n|%d|%d|0|%d|0|0|0|agent-a|single_box|%s|50",
-		queue, stayID, r.trunk, outsideNumber, at(0).Unix(), at(joined).Unix(), bridgeEpoch, state))
+	r.rows = append(r.rows, fmt.Sprintf("%s|single_box|%s|%s|%s|n|%d|%d|%d|%d|0|0|0|agent-a|single_box|%s|50",
+		queue, stayID, r.trunk, outsideNumber, at(0).Unix(), at(joined).Unix(), epoch(resumed), epoch(bridged), state))
 }
 
 // answeredUnheard is the caller bridged to the phone at 70 s, known to the switch
@@ -345,11 +361,30 @@ func TestABridgeFoundOnAReconnectIsOnTheStayItEnded(t *testing.T) {
 		// The switch resumes an abandoned wait under the same member id.
 		{"one stay, abandoned and resumed", func(r *requeued) {
 			r.timeOut()
-			r.lists("s1", "support", 10, 70, "Answered")
+			r.listsResumed("s1", "support", 10, 60, 70, "Answered")
 			r.answeredUnheard()
 			r.reconnect(80)
 			r.over(10, "s1", "support")
-		}, []string{"support join 10 bridge 70 left 250 cause Terminated/ wait 60"}, []string{"BRIDGED 60000"}},
+		}, []string{timedOut, second}, []string{bridged10}},
+		{"abandoned and resumed, the resume heard", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.listsResumed("s1", "support", 10, 60, 70, "Answered")
+			r.answeredUnheard()
+			r.reconnect(80)
+			r.over(10, "s1", "support")
+		}, []string{timedOut, strings.Replace(second, "wait 10", "wait 9", 1)}, []string{"BRIDGED 9951"}},
+		{"abandoned and resumed, the resume and the announcement after the reconnect", func(r *requeued) {
+			r.timeOut()
+			r.listsResumed("s1", "support", 10, 60, 70, "Answered")
+			r.answeredUnheard()
+			r.reconnect(80)
+			r.resume(60, "s1", "support")
+			r.wantNobodyWaiting("after the late resume")
+			r.bridged(70, 10, "s1", "support", r.phone)
+			r.over(10, "s1", "support")
+			r.wantJoinedRows(2) // the late resume's as well
+		}, []string{timedOut, second}, []string{bridged10}},
 		{"the link up, the first stay's end missed as well", func(r *requeued) {
 			r.create(65, r.phone, nil)
 			r.secondMissed("support")
@@ -427,4 +462,50 @@ func TestACallerWhoseBridgeFailedIsBackOnTheWaitingLine(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The announced bridge failed, the wait timed out and the caller got their old
+// place back. The stay with the bridge has the same member id, but the resume is
+// not its late join: it begins a new wait (#1198).
+func TestACallerWhoResumesAfterAFailedBridgeIsOnTheWaitingLine(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRequeued(t)
+		r.create(15, r.phone, nil)
+		r.bridged(20, 10, "s1", "support", r.phone)
+		r.hangup(21, r.phone, normal)
+		r.timeOut()
+		r.wantNobodyWaiting("after the timeout")
+		r.resume(60, "s1", "support")
+		waiting := r.c.AllWaitingCalls()
+		if len(waiting) != 1 || waiting[0].stayID != "s1" || waiting[0].QueueName != "support" ||
+			waiting[0].JoinedAt.Unix() != at(60).Unix() {
+			t.Errorf("waiting: %+v, want the caller in support since the resume, stay s1", waiting)
+		}
+		r.wantJoinedRows(2)
+	})
+}
+
+// The resume and the bridge after it were both missed. The listing has the first
+// join and the resume of the one member id, and the bridge ended the wait that
+// began with the resume: the stay that timed out keeps its own times (#1198).
+func TestABridgeMissedWithItsResumeIsOnTheResumedStay(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRequeued(t)
+		r.timeOut()
+		r.listsResumed("s1", "support", 10, 60, 70, "Answered")
+		r.answeredUnheard()
+		r.reconnect(80)
+		r.c.ReconcileWaiting(t.Context())
+		r.wantNobodyWaiting("after the reconnect")
+		r.over(10, "s1", "support")
+		want := []string{
+			"support join 10 bridge - left 40 cause Cancel/TIMEOUT wait 30",
+			"support join 60 bridge 70 left 250 cause Terminated/ wait 10",
+		}
+		if got := r.stays(); !slices.Equal(got, want) {
+			t.Errorf("stays\n got %s\nwant %s", strings.Join(got, "\n     "), strings.Join(want, "\n     "))
+		}
+	})
 }

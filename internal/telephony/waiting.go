@@ -267,7 +267,8 @@ func (c *Coordinator) trackQueue(ctx context.Context, ev SwitchEvent, queue Queu
 	switch ev.Kind {
 	case KindQueueMemberJoined:
 		// A join that comes after its stay's bridge, which a reconnect found first
-		// (replayBridge), is of a caller who no longer waits.
+		// (replayBridge), is of a caller who no longer waits. A resume after the
+		// bridge is not one.
 		if hasQueue && !c.isTrueOf(ev.MemberChannelID, func(call *Call) bool { return call.isJoinOfBridged(ev) }) {
 			c.queueJoinedWith(ctx, ev, queue)
 		}
