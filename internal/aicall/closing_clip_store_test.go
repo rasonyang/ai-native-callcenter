@@ -218,6 +218,8 @@ func TestAClipMustBeTheLineInFull(t *testing.T) {
 	spec := loadClipFlow(t, noLine, cutLine)
 	abandoned := turnSaying(cutLine, 10)
 	abandoned[len(abandoned)-1].IsAbandoned = true
+	failed := turnSaying(cutLine, 10)
+	failed[len(failed)-1].IsIncomplete = true
 	cut := turnSaying(cutLine, 10)
 	cut[len(cut)-1] = provider.Event{Type: provider.EventTypeInterrupted}
 	for name, miss := range map[string][]provider.Event{
@@ -226,6 +228,7 @@ func TestAClipMustBeTheLineInFull(t *testing.T) {
 		"no audio":         turnSaying(cutLine, 0),
 		"cut short":        cut,
 		"given up":         abandoned,
+		"failed part-way":  failed,
 		"longer than kept": append(turnSaying(cutLine, 0)[:2], provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, qwenFrameBytes*1251)}, provider.Event{Type: provider.EventTypeResponseDone}),
 	} {
 		for _, misses := range []int{1, 2} {
@@ -291,6 +294,45 @@ func TestARefusedOrBrokenSessionIsTriedAgainByALaterCall(t *testing.T) {
 		}
 		if r.of(spec, "en", cutLine) == nil || r.of(spec, "en", noLine) == nil {
 			t.Error("a line is without a clip")
+		}
+	})
+}
+
+// The calls come first in the provider's session window (#382): with no room
+// left, or with a call waiting for some, no session is started, none is counted,
+// and nothing stands in the calls' way. A later call has the clips made.
+func TestMakingClipsTakesNoCallsStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		meter := ratemeter.New(time.Now, ratemeter.Config{SessionPeriod: time.Minute, SessionLimit: 1})
+		r := newClipRig(t, provider.QwenProfile())
+		r.clipStore.starts = meter
+		spec := loadClipFlow(t)
+		meter.SessionStarted()
+		began := time.Now()
+		if got := r.prepared(spec, "en"); got != nil || time.Since(began) != 0 {
+			t.Errorf("with a full window %q was asked for after %v; want nothing, at once", got, time.Since(began))
+		}
+		const bound = 2 * time.Hour
+		waited := make(chan time.Duration, 1)
+		meter.Pace(bound, func(s ratemeter.Start) { waited <- s.Waited })
+		if got := r.prepared(spec, "en"); got != nil {
+			t.Errorf("with a call waiting %q was asked for", got)
+		}
+		if reading := meter.Read(); reading.Starts != 1 || reading.StartsWaiting != 1 {
+			t.Errorf("starts = %d, waiting = %d; want the calls' own, 1 and 1", reading.Starts, reading.StartsWaiting)
+		}
+		if got := <-waited; got != time.Minute {
+			t.Errorf("the call waited %v, want the window's minute", got)
+		}
+		if n := r.logs.count("left to a later call"); n != 2 || r.logs.count("level=WARN") != 0 {
+			t.Errorf("%d notes, want 2 and no warning:\n%s", n, r.logs.String())
+		}
+		time.Sleep(time.Minute)
+		if got := r.prepared(spec, "en"); len(got) != 1 || len(got[0]) != 2 {
+			t.Errorf("with room again %q was asked for, want both lines", got)
+		}
+		if got := meter.Read().Starts; got != 1 {
+			t.Errorf("starts = %d, want the clips' session counted", got)
 		}
 	})
 }

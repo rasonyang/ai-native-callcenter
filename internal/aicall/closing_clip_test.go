@@ -310,7 +310,7 @@ func TestAClipSoundsAsTheModelsOwnTurn(t *testing.T) {
 			}
 			t.Cleanup(func() { session.Close(context.Background()) })
 			if isClip {
-				session.PlayClip(&lineClip{text: cutLine, audio: clipAudio(100)})
+				session.PlayClip(clipCue{lineClip: &lineClip{text: cutLine, audio: clipAudio(100)}})
 			} else {
 				model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
 				model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: cutLine, IsFinal: true}
@@ -540,6 +540,7 @@ func TestOneGoodbyeIsHeardAfterABatch(t *testing.T) {
 			}
 			c.ended()
 			waitLong(t, "the line to be queued", func() bool { return c.leg.Pending() == 100 })
+			c.awaitAnswers(t, len(tc.calls)) // a slow tool's comes after the line
 			for _, result := range c.quiet.quietResults() {
 				if strings.Contains(result.output, "You have not said your closing line") {
 					t.Errorf("the model was told it owes the line: %s", result.output)
@@ -578,6 +579,128 @@ func TestATurnAskedForBeforeASlowToolSaysTheLine(t *testing.T) {
 	if len(results) != 3 || !strings.Contains(results[2].output, cutLine) {
 		t.Errorf("answers with a turn = %+v; want all three, the last with the line", results)
 	}
+}
+
+// A slow tool called after the one that ends the conversation does not hold the
+// goodbye back: the caller hears it while the tool runs, once.
+func TestASlowToolAfterTheClosingToolDoesNotHoldTheLine(t *testing.T) {
+	running, release := make(chan struct{}, 2), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		running <- struct{}{}
+		<-release
+		_, _ = io.WriteString(w, `{"code":"0"}`)
+	}))
+	t.Cleanup(server.Close)
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	h := newQuietHarnessBackend(t, clipFlow, true, quietConfig(), server.URL, nil)
+	c := &clipCall{leadRig: &leadRig{claimsHarness: h.claimsHarness, quiet: h.quiet}}
+	c.leg.manual()
+	c.haveClip(cutLine, 100)
+	c.callerSpoke("u1")
+	c.final("u1", "No. That's all, bye.")
+	c.started()
+	c.call("fc_0", flow.ToolHangup, goodbyeHangup)
+	c.call("fc_1", "book", `{}`)
+	c.call("fc_2", "book", `{}`)
+	c.ended()
+	<-running
+	waitLong(t, "the line while the tool runs", func() bool { return c.leg.Pending() == 100 })
+	if got := c.quiet.quietResults(); len(got) != 1 || got[0].id != "fc_0" {
+		t.Errorf("answers = %+v, want the hangup's", got)
+	}
+	letGo()
+	c.awaitAnswers(t, 3)
+	waitLong(t, "the line to count as spoken", c.actions.isLineSpokenForTest)
+	c.playsOut()
+	waitLong(t, "the call to end", c.isOver)
+	if got := len(c.leg.sentFrames()); got != 100 {
+		t.Errorf("the caller was sent %d frames, want the line once", got)
+	}
+	if got := c.model.recordedToolResults(); len(got) != 0 {
+		t.Errorf("answers that asked for a turn = %+v, want none", got)
+	}
+}
+
+// The caller speaks after the tool call and before its response has ended: the
+// clip is not played over them, and does not count as the answer to them. They
+// are answered, and the line is the model's to say.
+func TestACallerWhoSpeaksBeforeTheClipIsAnsweredFirst(t *testing.T) {
+	const log = "the caller spoke before the closing line's clip could start"
+	for name, tc := range map[string]struct {
+		isFinal bool
+		then    func(c *clipCall, t *testing.T)
+		sent    int
+		leads   []string
+	}{
+		"still speaking": {false, func(c *clipCall, t *testing.T) {
+			c.saysThen("u2", "How much is it?")
+			c.turnOf("It costs ten a month.", 50)
+			waitLong(t, "the line to be asked for", func() bool { return len(c.model.spokenLines()) == 1 })
+			c.turnOf(cutLine, 100)
+		}, 150, []string{"NONE"}},
+		"a do-not-call request": {true, func(c *clipCall, t *testing.T) {
+			c.started()
+			c.call("fc_2", closingRequestRoutes["record_lead"][0], closingRequestRoutes["record_lead"][1])
+			c.ended()
+			c.awaitAnswers(t, 2)
+			c.turnOf(requestAnswer, 50)
+			waitLong(t, "the line to be asked for", func() bool { return len(c.model.spokenLines()) == 1 })
+			c.turnOf(cutLine, 100)
+		}, 150, []string{"NONE", "DO_NOT_CALL"}},
+		"answered with a bare hangup": {true, func(c *clipCall, t *testing.T) {
+			c.started()
+			c.call("fc_2", flow.ToolHangup, goodbyeHangup)
+			c.ended()
+			waitLong(t, "the hangup to be refused for the line", func() bool {
+				return slices.ContainsFunc(c.model.recordedToolResults(), func(r toolResult) bool {
+					return strings.Contains(r.output, "You have not said your closing line")
+				})
+			})
+			c.turnOf(cutLine, 100)
+		}, 100, []string{"NONE"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newClipCall(t, true, leadRigOptions{}, cutLine, 100)
+			c.isClip = false // the line comes from the model after all
+			c.callerSpoke("u1")
+			c.final("u1", "I don't need it.")
+			c.started()
+			c.call("fc_1", "classify", `{"value":"decline"}`)
+			waitLong(t, "the clip to be chosen", func() bool { return c.logs.count("the phase's own line is played from its clip") == 1 })
+			c.speechStarted("u2")
+			if tc.isFinal {
+				c.saysThen("u2", "And don't call me again.")
+			}
+			c.ended()
+			waitLong(t, "the clip to be given up", func() bool { return c.logs.count(log) == 1 })
+			if got := c.leg.Pending(); got != 0 {
+				t.Errorf("%d frames were queued over the caller", got)
+			}
+			tc.then(c, t)
+			waitLong(t, "the line to count as spoken", c.actions.isLineSpokenForTest)
+			c.playsOut()
+			c.assertEnded(t, tc.sent, tc.leads...)
+		})
+	}
+}
+
+// The clip is played again after an answer to the caller that had a tool call
+// refused in it: that answer was made for what they said last.
+func TestTheClipIsPlayedAgainAfterAnAnswerWithARefusedCall(t *testing.T) {
+	c := newClipCall(t, true, leadRigOptions{}, cutLine, 300)
+	c.closes(t)
+	c.cutsIn(t, "u2", 200, "caller spoke over the closing line; answering them")
+	c.saysThen("u2", "What does it cost?")
+	c.started()
+	c.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: "It costs ten a month.", IsFinal: true})
+	for _, audio := range clipAudio(50) {
+		c.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: audio})
+	}
+	c.call("fc_2", "book", `{}`)
+	c.ended()
+	waitLong(t, "the line again", func() bool { return c.leg.Pending() == 350 })
 }
 
 // A transfer's line is played from a clip too, and the caller is handed over
@@ -621,7 +744,7 @@ func TestAClosedSessionTakesNoClip(t *testing.T) {
 	c := newClipCall(t, true, leadRigOptions{}, cutLine, 100)
 	c.session.Close(t.Context())
 	for range 3 {
-		c.session.PlayClip(&lineClip{text: cutLine})
+		c.session.PlayClip(clipCue{lineClip: &lineClip{text: cutLine}})
 	}
 }
 
@@ -631,7 +754,7 @@ func TestAClipWaitsForAnOpenResponse(t *testing.T) {
 	c := newClipCall(t, true, leadRigOptions{}, cutLine, 100)
 	c.started()
 	waitLong(t, "the response to start", c.session.isTurnGenerating)
-	c.session.PlayClip(&lineClip{text: cutLine, audio: clipAudio(100)})
+	c.session.PlayClip(clipCue{lineClip: &lineClip{text: cutLine, audio: clipAudio(100)}})
 	c.send(provider.Event{Type: provider.EventTypeOutputTranscript, Text: "One moment.", IsFinal: true})
 	c.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: toneBytes(qwenFrameBytes * 20)})
 	waitLong(t, "the response to be heard", func() bool { return c.leg.Pending() == 20 })

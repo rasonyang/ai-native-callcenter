@@ -143,6 +143,9 @@ type callActions struct {
 	// clip is the recording the closing line was played from, nil when the model
 	// said it (useClip, #382).
 	clip *lineClip
+	// doneAnswered is the caller utterance the latest finished turn was made
+	// for, whether or not that turn counts as its answer (answeredThrough).
+	doneAnswered int
 	// said holds the words the model has spoken, by turn, in the turns after
 	// the arming one while the line is owed (onBotSaid). A turn's entry is
 	// consumed when the turn finishes.
@@ -1561,10 +1564,10 @@ func (a *callActions) askForLineAgain(line string) {
 		return
 	}
 	a.mu.Lock()
-	clip := a.clip
+	clip, answered := a.clip, a.doneAnswered
 	a.mu.Unlock()
 	if clip != nil {
-		a.session.PlayClip(clip)
+		a.playClip(clip, answered)
 		return
 	}
 	if err := a.session.Speak(line, true); err != nil {
@@ -1576,6 +1579,9 @@ func (a *callActions) askForLineAgain(line string) {
 // for a turn the session dropped unheard. While a customer is heard out it is
 // neither (onHeardOut).
 func (a *callActions) onTurnEnd(done Event) {
+	a.mu.Lock()
+	a.doneAnswered = answeredSeq(done)
+	a.mu.Unlock()
 	if a.onHeardOut(done) {
 		return
 	}

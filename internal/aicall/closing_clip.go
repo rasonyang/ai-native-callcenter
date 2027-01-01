@@ -133,7 +133,12 @@ func (c *clipStore) prepare(spec *flow.Spec, lang string) {
 			delete(c.making, key)
 		}
 		c.mu.Unlock()
-		if err != nil && c.ctx.Err() == nil {
+		switch {
+		case err == nil || c.ctx.Err() != nil:
+		case errors.Is(err, errNoRoom):
+			c.log.Info("the calls have the provider's session window; "+
+				"the clips of the flow's closing lines are left to a later call", "flowId", spec.ID)
+		default:
 			c.log.Warn("the clips of a flow's closing lines were not all made; a later call tries again",
 				"flowId", spec.ID, "isQuota", errors.Is(err, provider.ErrQuotaExceeded), "error", err)
 		}
@@ -159,16 +164,32 @@ func (c *clipStore) hasAny(spec *flow.Spec, lang string) bool {
 	return false
 }
 
+// errNoRoom is a session not started because the calls have taken the
+// provider's session window.
+var errNoRoom = errors.New("aicall: no room in the provider's session window to make clips")
+
+// takeStart counts the session's start if there is room for it now and no call
+// is waiting for one. It never waits: a place in the meter's queue is a call's.
+func (c *clipStore) takeStart() error {
+	if c.starts == nil {
+		return nil
+	}
+	// A context that has ended takes the start back unless it was made at once.
+	now, cancel := context.WithCancel(c.ctx)
+	cancel()
+	if _, err := c.starts.AwaitStart(now, ratemeter.StartWaitBound); err != nil {
+		return errNoRoom
+	}
+	return nil
+}
+
 // make has one session say the lines, each once more when its words were not
 // the line's. An error ends it with the lines after that still to be made.
 func (c *clipStore) make(keys []clipKey) error {
 	ctx, cancel := context.WithTimeout(c.ctx, clipRenderTimeout)
 	defer cancel()
-	if c.starts != nil {
-		// Behind the calls that wait for the provider's session window.
-		if _, err := c.starts.AwaitStart(ctx, ratemeter.StartWaitBound); err != nil {
-			return err
-		}
+	if err := c.takeStart(); err != nil {
+		return err
 	}
 	session, err := c.sessions(c.profile, c.log)
 	if err != nil {
@@ -218,8 +239,8 @@ func (c *clipStore) make(keys []clipKey) error {
 	return nil
 }
 
-// nextTurn reads one whole turn. One that was cut short or given up has no
-// audio: its words can be all there without the sound of them.
+// nextTurn reads one whole turn. One that did not complete (cut short, given up,
+// failed) has no audio: its words can be all there without the sound of them.
 func nextTurn(ctx context.Context, session provider.VoiceSession) (said string, audio [][]byte, err error) {
 	for {
 		select {
@@ -236,7 +257,7 @@ func nextTurn(ctx context.Context, session provider.VoiceSession) (said string, 
 			case event.Type == provider.EventTypeOutputTranscript && event.IsFinal:
 				said += event.Text
 			case event.Type == provider.EventTypeInterrupted,
-				event.Type == provider.EventTypeResponseDone && event.IsAbandoned:
+				event.Type == provider.EventTypeResponseDone && (event.IsAbandoned || event.IsIncomplete):
 				return said, nil, nil
 			case event.Type == provider.EventTypeResponseDone:
 				return said, audio, nil
@@ -283,18 +304,23 @@ func lineBeingSaid(line, lang string) string {
 		"answer them normally in one sentence."
 }
 
+// answeredSeq is the number of the caller utterance the event's response
+// answers, 0 for none.
+func answeredSeq(event Event) int {
+	if event.answered == nil {
+		return 0
+	}
+	return event.answered.seq
+}
+
 // closingClip is the clip that answers the tool call which has just moved the
 // call into a terminal phase with a line, nil when the model is to say it. The
 // model also says it when it has been asked for a turn that would follow the
 // clip (an earlier answer of the batch, a wait line), and when the caller has
 // spoken since the words this response answers: the clip would play over them.
 func (o *Orchestrator) closingClip(event Event, batch *toolBatch, session *Session, runtime *flow.Runtime) *lineClip {
-	answered := 0
-	if event.answered != nil {
-		answered = event.answered.seq
-	}
 	if !session.CanAnswerQuietly() || (batch.isTurnAsked && !batch.isDeferred) || batch.isWaitLineSaid ||
-		session.hasWordsAfter(answered) {
+		session.hasWordsAfter(answeredSeq(event)) {
 		return nil
 	}
 	return o.clips.of(runtime.Engine().Spec(), runtime.Engine().Lang(), runtime.Announce())
@@ -320,18 +346,60 @@ func (a *callActions) useClip(clip *lineClip) {
 	a.mu.Unlock()
 }
 
+// dropClip gives the line back to the model: the caller spoke before its clip
+// could start (sayClip). The model answers them, and owes the line as on a call
+// without a clip.
+func (a *callActions) dropClip() {
+	a.mu.Lock()
+	a.clip = nil
+	a.mu.Unlock()
+}
+
+// startClip answers the calls held so far without a turn and has the batch's
+// clip played, once: at the end of the response, or before a slow tool that
+// follows, which the caller must not wait for.
+func (o *Orchestrator) startClip(batch *toolBatch, isAnswerCut bool, session *Session, runtime *flow.Runtime,
+	actions *callActions, recorder *callRecorder, log *slog.Logger) {
+
+	o.answerHeldQuietly(batch.held, isAnswerCut, session, runtime, recorder, log)
+	batch.held = nil
+	if !batch.isClipStarted {
+		batch.isClipStarted = true
+		actions.playClip(batch.clip, batch.clipAnswers)
+	}
+}
+
+// playClip plays the clip of the armed ending's line after a response that
+// answered the caller's utterance numbered answered.
+func (a *callActions) playClip(clip *lineClip, answered int) {
+	a.session.PlayClip(clipCue{lineClip: clip, answered: answered, onCallerFirst: func() {
+		a.dropClip()
+		a.log.Info("the caller spoke before the closing line's clip could start; " +
+			"they are answered first, and the line is the model's to say")
+	}})
+}
+
+// clipCue is a clip to play. answered is the caller utterance (callerTurn.seq)
+// that the response before it answered. onCallerFirst is called, on the model
+// pump, in place of playing it over anything they have said since.
+type clipCue struct {
+	*lineClip
+	answered      int
+	onCallerFirst func()
+}
+
 // PlayClip has the clip played as a turn of the bot's, once no response of the
-// model's is open.
-func (s *Session) PlayClip(clip *lineClip) {
+// model's is open, unless the caller speaks first.
+func (s *Session) PlayClip(cue clipCue) {
 	select {
-	case s.clipDue <- clip:
+	case s.clipDue <- cue:
 	case <-s.done:
 	}
 }
 
 // clipsDue is the channel the model pump takes a clip from, nil while a
 // response is open: what it still sends would be taken for the clip's turn.
-func (s *Session) clipsDue() <-chan *lineClip {
+func (s *Session) clipsDue() <-chan clipCue {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.openTurns > 0 {
@@ -341,8 +409,13 @@ func (s *Session) clipsDue() <-chan *lineClip {
 }
 
 // sayClip plays a clip as the turn a model that said the line would have made.
-// It runs on the model pump, so no event of the model's falls inside it.
-func (s *Session) sayClip(clip *lineClip) {
+// It runs on the model pump, so no event of the model's falls inside it, nor
+// between the look at the caller and the turn.
+func (s *Session) sayClip(clip clipCue) {
+	if s.hasWordsAfter(clip.answered) {
+		clip.onCallerFirst()
+		return
+	}
 	s.handleModelEvent(provider.Event{Type: provider.EventTypeResponseStarted})
 	s.mu.Lock()
 	s.clipTurn = s.turnSeq

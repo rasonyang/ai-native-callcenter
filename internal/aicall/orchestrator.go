@@ -1395,9 +1395,14 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 	recorder *callRecorder, log *slog.Logger) {
 
 	recorder.toolCallAt(event.ToolName, event.ToolArgs, event.TurnStartedAt)
-	if batch.isDeferred && batch.clip == nil && runtime.IsHTTPTool(event.ToolName) {
-		// A slow tool must not keep the answers before it (#382).
-		o.releaseHeld(batch, session, recorder, log)
+	if runtime.IsHTTPTool(event.ToolName) {
+		// A slow tool must not keep the closing line, nor the answers before it
+		// (#382).
+		if batch.clip != nil {
+			o.startClip(batch, false, session, runtime, actions, recorder, log)
+		} else if batch.isDeferred {
+			o.releaseHeld(batch, session, recorder, log)
+		}
 	}
 	// Asked before the call runs: Dispatch can move the phase, and the tool is
 	// judged in the phase it was called in. So is whether this is a hangup the
@@ -1564,7 +1569,7 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		output = provider.MergeHint(output, lineBeingSaid(clip.text, runtime.Engine().Lang()))
 		record(event.ToolName, output, moved)
 		o.enterPhase(moved, session, runtime, actions, log)
-		batch.clip = clip
+		batch.clip, batch.clipAnswers = clip, answeredSeq(event)
 		actions.useClip(clip)
 		batch.held = append(batch.held, heldAnswer{id: event.ToolCallID, tool: event.ToolName, output: output})
 		log.Info("the phase's own line is played from its clip; the tool's answer asks for no turn", "node", moved)
@@ -2003,8 +2008,12 @@ type toolBatch struct {
 	// answers, for the end of the response (isAnswerDeferred).
 	isDeferred bool
 	// clip is the closing line the platform says at the end of the response,
-	// nil for none (closingClip).
-	clip *lineClip
+	// nil for none (closingClip). clipAnswers is the caller utterance that
+	// response answers, and isClipStarted says the clip has been handed over
+	// (startClip).
+	clip          *lineClip
+	clipAnswers   int
+	isClipStarted bool
 	// isSilent says the batch's last move went into a terminal phase with no
 	// line of its own (answerInSilence, #739): every answer went without a
 	// turn, and the batch's close starts the watch that ends the call once
@@ -2134,12 +2143,11 @@ func (o *Orchestrator) closeToolBatch(batch *toolBatch, spoke, isUnheard, isAnsw
 		actions.endOnceHeard()
 		return true, 0
 	}
-	if clip := batch.clip; clip != nil {
+	if batch.clip != nil {
 		// The line of the closing phase is the platform's to say (#382), and
 		// the model is asked for nothing.
-		o.answerHeldQuietly(batch.held, isAnswerCut, session, runtime, recorder, log)
+		o.startClip(batch, isAnswerCut, session, runtime, actions, recorder, log)
 		*batch = toolBatch{}
-		session.PlayClip(clip)
 		return true, 0
 	}
 	node := runtime.Engine().NodeID()

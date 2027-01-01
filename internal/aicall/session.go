@@ -462,7 +462,7 @@ type Session struct {
 	uplinkSilence []byte
 	// clipDue hands the model pump a clip to play (PlayClip); clipTurn, guarded
 	// by mu, is the turn that plays the latest one, zero for none.
-	clipDue  chan *lineClip
+	clipDue  chan clipCue
 	clipTurn int
 	// uplinkNow is the uplink clock's time source, time.Now. uplinkTicks, when
 	// non-nil, replaces its 20 ms ticker. A test sets both before Start to run
@@ -834,7 +834,7 @@ func New(leg Leg, model provider.VoiceSession, profile provider.Profile,
 		events:             make(chan Event, 128),
 		playbackDone:       make(chan playbackMarker, 8),
 		rearm:              make(chan struct{}, 1),
-		clipDue:            make(chan *lineClip, 1),
+		clipDue:            make(chan clipCue, 1),
 		done:               make(chan struct{}),
 		pumpStop:           make(chan struct{}),
 		listenEnded:        make(chan struct{}),
