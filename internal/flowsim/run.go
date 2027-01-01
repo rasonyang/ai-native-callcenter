@@ -211,14 +211,16 @@ func (r *runner) call(name string, args map[string]any) error {
 	if err != nil {
 		return fmt.Errorf("arguments are not JSON: %w", err)
 	}
-	if !r.runtime.IsToolAllowed(name) {
+	// A do-not-call request is taken where the phase refuses the tool (#1234).
+	isDoNotCall := r.runtime.IsDoNotCallTaken(name, string(encoded))
+	if !isDoNotCall && !r.runtime.IsToolAllowed(name) {
 		r.lastRefused = true
 		if !r.expectsRefusal() {
 			return fmt.Errorf("the tool %q is not allowed in phase %q (allowed there: %s); "+
 				"a model would be refused the same way. Add it to the phase's \"tools\", or fix the transition that left the call in this phase",
 				name, node, strings.Join(r.engine.AllowedTools(), ", "))
 		}
-	} else if name == flow.ToolRecordLead && r.runtime.IsLeadSetByPhase() {
+	} else if !isDoNotCall && name == flow.ToolRecordLead && r.runtime.IsLeadSetByPhase() {
 		// Judged here, just before this tool, so inside a batch a move made
 		// by an earlier tool counts.
 		r.lastRefused = true

@@ -320,12 +320,14 @@ func (m *modelRun) botTurn(ctx context.Context) error {
 		isQuiet := text != ""
 		for _, call := range resp.ToolCalls {
 			// A refused call is not a tool that ran: one outside the phase,
-			// record_lead in a phase that declares its lead, and a hangup with
+			// record_lead in a phase that declares its lead (a do-not-call
+			// request is taken in both, #1234), and a hangup with
 			// no valid reason (#484) or with FLOW_INSTRUCTED in a phase that
 			// does not let the flow order one (#553).
-			isAllowed := m.runtime.IsToolAllowed(call.Name) &&
-				!(call.Name == flow.ToolRecordLead && m.runtime.IsLeadSetByPhase()) &&
-				!(call.Name == flow.ToolHangup && m.runtime.IsHangupReasonRefused(call.Arguments))
+			isAllowed := m.runtime.IsDoNotCallTaken(call.Name, call.Arguments) ||
+				m.runtime.IsToolAllowed(call.Name) &&
+					!(call.Name == flow.ToolRecordLead && m.runtime.IsLeadSetByPhase()) &&
+					!(call.Name == flow.ToolHangup && m.runtime.IsHangupReasonRefused(call.Arguments))
 			isSlot := m.runtime.IsSlotTool(call.Name)
 			output, _ := m.runtime.Dispatch(ctx, call.Name, call.Arguments)
 			isQuiet = isQuiet && isSlot && flow.IsToolOutputOK(output)

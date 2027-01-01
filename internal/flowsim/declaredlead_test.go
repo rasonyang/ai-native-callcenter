@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,6 +71,34 @@ func TestDeclaredNotesPastTheCapAreCut(t *testing.T) {
 	report := Run(context.Background(), spec, MockBackends(), file.Scenarios)[0]
 	if !report.Passed() {
 		t.Fatal(report.Failure)
+	}
+}
+
+// A do-not-call request the phase takes (#1234) is a tool that ran in a model's
+// run too; any other record_lead there is refused and is not.
+func TestTier2CountsADoNotCallRequestThePhaseTakes(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(testdataFlows, "declared_lead.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := flow.Load(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for intent, want := range map[string][]string{
+		"DO_NOT_CALL": {"classify", "record_lead"},
+		"HIGH":        {"classify"},
+	} {
+		scenario := scenarioOf(t, `{"name": "stop", "lang": "en", "isCampaign": true,
+			"callerPersona": {"goal": "refuse, then ask not to be called"}, "model": {"phase": "close_none"}}`)
+		both := tool("classify", `{"value": "not_interested"}`)
+		both.ToolCalls = append(both.ToolCalls, tool("record_lead", `{"intent": "`+intent+`"}`).ToolCalls...)
+		report := RunModel(context.Background(), spec, MockBackends(),
+			ModelConfig{Bot: queue(both), Caller: queue(text("No. Don't call again."), text(callerHangup)),
+				BotModel: "b", CallerModel: "c", Runs: 1}, []Scenario{scenario})[0]
+		if got := report.Runs[0].ToolsRun; !slices.Equal(got, want) {
+			t.Errorf("%s: tools run = %v, want %v", intent, got, want)
+		}
 	}
 }
 
