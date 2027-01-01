@@ -1805,6 +1805,8 @@ type QueueReport struct {
 
 // DailyReport is one day's counts, for charts.
 type DailyReport struct {
+	// Day is the calendar date, as its midnight in UTC whatever the zone it was
+	// cut in.
 	Day            time.Time `json:"day"`
 	TotalCalls     int       `json:"totalCalls"`
 	AnsweredCalls  int       `json:"answeredCalls"`
@@ -1923,18 +1925,37 @@ func agentDay(callsHandled, talkSec, wrapUpSec, wrapUps, signedInSec,
 	return day
 }
 
-// ReportDaily aggregates per day.
-func (l *LedgerStore) ReportDaily(ctx context.Context, from, to time.Time) ([]DailyReport, error) {
+// ReportDaily aggregates per calendar day of zone. The days are cut here and not
+// in the query, whose session has a zone of its own.
+func (l *LedgerStore) ReportDaily(ctx context.Context, from, to time.Time, zone *time.Location) ([]DailyReport, error) {
+	span, err := l.q.ReportDailySpan(ctx, queries.ReportDailySpanParams{
+		StartedFrom: stamp(from), StartedTo: stamp(to),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !span.FirstAt.Valid {
+		return []DailyReport{}, nil
+	}
+	// DayStarts leaves its end out, and the last call belongs to a day.
+	end := span.LastAt.Time.Add(time.Microsecond)
+	days := campaign.ReportFilter{From: &span.FirstAt.Time, To: &end, Zone: zone}.DayStarts()
+	starts := make([]pgtype.Timestamptz, len(days))
+	for i, day := range days {
+		starts[i] = stamp(day)
+	}
 	rows, err := l.q.ReportDaily(ctx, queries.ReportDailyParams{
-		StartedAt: stamp(from), StartedAt_2: stamp(to),
+		DayStarts: starts, FirstAt: span.FirstAt, LastAt: span.LastAt,
 	})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]DailyReport, 0, len(rows))
 	for _, row := range rows {
+		// width_bucket counts from 1.
+		y, m, d := days[row.Day-1].In(zone).Date()
 		out = append(out, DailyReport{
-			Day:            row.Day.Time,
+			Day:            time.Date(y, m, d, 0, 0, 0, 0, time.UTC),
 			TotalCalls:     int(row.TotalCalls),
 			AnsweredCalls:  int(row.AnsweredCalls),
 			ContainedCalls: int(row.ContainedCalls),

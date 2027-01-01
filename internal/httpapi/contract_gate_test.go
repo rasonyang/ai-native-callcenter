@@ -2173,7 +2173,7 @@ func TestRemainingDomainResponsesMatchTheContract(t *testing.T) {
 		{
 			group: "reports", method: http.MethodGet, path: "/reports/daily", status: http.StatusOK,
 			body: func(t *testing.T) []byte {
-				return mustMarshal(t, map[string]any{"items": []store.DailyReport{filled[store.DailyReport]()}})
+				return mustMarshal(t, map[string]any{"items": []store.DailyReport{filled[store.DailyReport]()}, "timeZone": "UTC"})
 			},
 		},
 		// Group: reviews (store.QualityReview)

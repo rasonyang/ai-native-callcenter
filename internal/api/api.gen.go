@@ -2784,16 +2784,21 @@ type DTMFRequest struct {
 
 // DailyReport defines model for DailyReport.
 type DailyReport struct {
-	AbandonedCalls int       `json:"abandonedCalls"`
-	AnsweredCalls  int       `json:"answeredCalls"`
-	ContainedCalls int       `json:"containedCalls"`
-	Day            time.Time `json:"day"`
-	TotalCalls     int       `json:"totalCalls"`
+	AbandonedCalls int `json:"abandonedCalls"`
+	AnsweredCalls  int `json:"answeredCalls"`
+	ContainedCalls int `json:"containedCalls"`
+
+	// Day The calendar day in `DailyReportList.timeZone`, written as that date at midnight UTC: `2026-12-31T00:00:00Z` is 31 December. Only the date has a meaning. It is not the instant the day began, so read the date as it is written and do not convert it to another zone.
+	Day        time.Time `json:"day"`
+	TotalCalls int       `json:"totalCalls"`
 }
 
 // DailyReportList defines model for DailyReportList.
 type DailyReportList struct {
 	Items []DailyReport `json:"items"`
+
+	// TimeZone The zone the days are cut in: the deployment's time zone, an IANA name such as Asia/Shanghai (AICC_TIME_ZONE; UTC when unset), as in `CDRList.timeZone`. The calls of a row are those of the call records filtered to that day in this zone.
+	TimeZone string `json:"timeZone"`
 }
 
 // Disposition One word an agent can file a call under. The code is stable; the label is what agents read and is the operator's to change.

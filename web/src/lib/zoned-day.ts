@@ -133,6 +133,12 @@ export function dayWindowIn(
   }
 }
 
+/** The last `days` whole days in the zone, today included, as `dayWindowIn` gives them. */
+export function lastDaysIn(days: number, timeZone: string): { from?: string; to?: string } {
+  const today = dayOf(wallClockAt(Date.now(), timeZone))
+  return dayWindowIn(addDays(today, 1 - days), today, timeZone)
+}
+
 /**
  * An instant as the zone's clock reads it, `YYYY-MM-DD HH:MM:SS`: the year
  * always shows, and the same shape reads the same in every language. A zone

@@ -554,11 +554,12 @@ func (s *Server) publishCallback(r *http.Request, eventType events.Type, callbac
 	}, events.Scope{IsBroadcast: true})
 }
 
-// reportPeriod resolves the from/to window, defaulting to today.
-func reportPeriod(from, to *time.Time) (time.Time, time.Time) {
-	now := time.Now()
-	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	end := start.AddDate(0, 0, 1)
+// reportPeriod resolves the from/to window, defaulting to today in the
+// deployment's zone.
+func (s *Server) reportPeriod(from, to *time.Time) (time.Time, time.Time) {
+	now := s.now()
+	start := campaign.DayStart(now, 0, s.cfg.Location())
+	end := campaign.DayStart(now, 1, s.cfg.Location())
 	if from != nil {
 		start = *from
 	}
@@ -569,7 +570,7 @@ func reportPeriod(from, to *time.Time) (time.Time, time.Time) {
 }
 
 func (s *Server) GetReportOverview(w http.ResponseWriter, r *http.Request, params api.GetReportOverviewParams) {
-	from, to := reportPeriod(params.From, params.To)
+	from, to := s.reportPeriod(params.From, params.To)
 	overview, err := s.ledger.ReportOverview(r.Context(), from, to, params.QueueID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot aggregate", nil)
@@ -579,7 +580,7 @@ func (s *Server) GetReportOverview(w http.ResponseWriter, r *http.Request, param
 }
 
 func (s *Server) GetReportQueues(w http.ResponseWriter, r *http.Request, params api.GetReportQueuesParams) {
-	from, to := reportPeriod(params.From, params.To)
+	from, to := s.reportPeriod(params.From, params.To)
 	items, err := s.ledger.ReportByQueue(r.Context(), from, to)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot aggregate", nil)
@@ -589,13 +590,13 @@ func (s *Server) GetReportQueues(w http.ResponseWriter, r *http.Request, params 
 }
 
 func (s *Server) GetReportDaily(w http.ResponseWriter, r *http.Request, params api.GetReportDailyParams) {
-	from, to := reportPeriod(params.From, params.To)
-	items, err := s.ledger.ReportDaily(r.Context(), from, to)
+	from, to := s.reportPeriod(params.From, params.To)
+	items, err := s.ledger.ReportDaily(r.Context(), from, to, s.cfg.Location())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, CodeStorageDown, "cannot aggregate", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "timeZone": s.cfg.Location().String()})
 }
 
 // intOr bounds an optional count. A missing, negative or absurd value falls

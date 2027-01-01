@@ -87,6 +87,7 @@ type TrunkReader interface {
 // Server owns the HTTP surface: REST, SSE and the embedded SPA.
 type Server struct {
 	cfg         config.Config
+	now         func() time.Time // time.Now, but for tests
 	auth        *auth.Service
 	hub         *events.Hub
 	agents      AgentService
@@ -189,6 +190,7 @@ type Deps struct {
 func New(cfg config.Config, deps Deps) *Server {
 	s := &Server{
 		cfg:         cfg,
+		now:         time.Now,
 		auth:        deps.Auth,
 		hub:         deps.Hub,
 		agents:      deps.Agents,

@@ -3,7 +3,8 @@ import {
   CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 
-import { useDailyReport } from '@/lib/ledger'
+import { reportDayFormat, useDailyReport, useReportZone } from '@/lib/ledger'
+import { lastDaysIn } from '@/lib/zoned-day'
 
 /**
  * Call volume over the last N days: answered against abandoned.
@@ -11,15 +12,19 @@ import { useDailyReport } from '@/lib/ledger'
  * Two series, two meanings from the binding palette — the accent for the
  * ordinary case, the breach red for the one that costs a customer. Both are
  * named in the legend, so identity never rests on colour alone.
+ *
+ * The days are the deployment's, whatever zone the browser is in.
  */
 export function VolumeTrend({ days }: { days: number }) {
   const { t, i18n } = useTranslation()
-  const { from, to } = lastDays(days)
+  const zone = useReportZone()
+  const { from, to } = zone ? lastDaysIn(days, zone) : {}
+  // Until the zone is known this is the same question useReportZone asks.
   const { data, isPending, isError } = useDailyReport(from, to)
 
-  const dayFormat = new Intl.DateTimeFormat(i18n.language, { month: 'short', day: 'numeric' })
+  const formatDay = reportDayFormat(i18n.language, { month: 'short', day: 'numeric' })
   const rows = (data?.items ?? []).map((row) => ({
-    day: dayFormat.format(new Date(row.day)),
+    day: formatDay(row.day),
     answered: row.answeredCalls,
     abandoned: row.abandonedCalls,
   }))
@@ -90,15 +95,4 @@ export function VolumeTrend({ days }: { days: number }) {
       )}
     </section>
   )
-}
-
-/** A window of whole local days ending tomorrow midnight, as the API expects. */
-function lastDays(days: number): { from: string; to: string } {
-  const now = new Date()
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const to = new Date(start)
-  to.setDate(to.getDate() + 1)
-  const from = new Date(start)
-  from.setDate(from.getDate() - (days - 1))
-  return { from: from.toISOString(), to: to.toISOString() }
 }

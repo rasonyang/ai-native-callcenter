@@ -1967,33 +1967,38 @@ func (q *Queries) ReportByQueue(ctx context.Context, arg ReportByQueueParams) ([
 
 const reportDaily = `-- name: ReportDaily :many
 SELECT
-    date_trunc('day', started_at)::date                               AS day,
+    width_bucket(started_at, $1::timestamptz[])::int AS day,
     count(*)                                                          AS total_calls,
     count(*) FILTER (WHERE status = 'ANSWERED')                       AS answered_calls,
     count(*) FILTER (WHERE is_contained)                              AS contained_calls,
     count(*) FILTER (WHERE missed_reason IN
         ('SHORT_ABANDONED', 'ABANDONED_RINGING', 'ABANDONED_WAITING')) AS abandoned_calls
 FROM cdrs
-WHERE started_at >= $1 AND started_at < $2
+WHERE started_at >= $2::timestamptz AND started_at <= $3::timestamptz
 GROUP BY 1
 ORDER BY 1
 `
 
 type ReportDailyParams struct {
-	StartedAt   pgtype.Timestamptz `json:"startedAt"`
-	StartedAt_2 pgtype.Timestamptz `json:"startedAt2"`
+	DayStarts []pgtype.Timestamptz `json:"dayStarts"`
+	FirstAt   pgtype.Timestamptz   `json:"firstAt"`
+	LastAt    pgtype.Timestamptz   `json:"lastAt"`
 }
 
 type ReportDailyRow struct {
-	Day            pgtype.Date `json:"day"`
-	TotalCalls     int64       `json:"totalCalls"`
-	AnsweredCalls  int64       `json:"answeredCalls"`
-	ContainedCalls int64       `json:"containedCalls"`
-	AbandonedCalls int64       `json:"abandonedCalls"`
+	Day            int32 `json:"day"`
+	TotalCalls     int64 `json:"totalCalls"`
+	AnsweredCalls  int64 `json:"answeredCalls"`
+	ContainedCalls int64 `json:"containedCalls"`
+	AbandonedCalls int64 `json:"abandonedCalls"`
 }
 
+// The daily report (GET /reports/daily). day is the place of the call's start
+// among the first instants of the days (campaign.ReportFilter.DayStarts), from 1.
+// No zone is named here: the session's is not the deployment's, and the server's
+// own zone database may not know the deployment's.
 func (q *Queries) ReportDaily(ctx context.Context, arg ReportDailyParams) ([]ReportDailyRow, error) {
-	rows, err := q.db.Query(ctx, reportDaily, arg.StartedAt, arg.StartedAt_2)
+	rows, err := q.db.Query(ctx, reportDaily, arg.DayStarts, arg.FirstAt, arg.LastAt)
 	if err != nil {
 		return nil, err
 	}
@@ -2016,6 +2021,32 @@ func (q *Queries) ReportDaily(ctx context.Context, arg ReportDailyParams) ([]Rep
 		return nil, err
 	}
 	return items, nil
+}
+
+const reportDailySpan = `-- name: ReportDailySpan :one
+SELECT min(started_at)::timestamptz AS first_at, max(started_at)::timestamptz AS last_at
+FROM cdrs
+WHERE started_at >= $1::timestamptz AND started_at < $2::timestamptz
+`
+
+type ReportDailySpanParams struct {
+	StartedFrom pgtype.Timestamptz `json:"startedFrom"`
+	StartedTo   pgtype.Timestamptz `json:"startedTo"`
+}
+
+type ReportDailySpanRow struct {
+	FirstAt pgtype.Timestamptz `json:"firstAt"`
+	LastAt  pgtype.Timestamptz `json:"lastAt"`
+}
+
+// When the first and the last call of a window started, NULL for both when it has
+// none. The days of the daily report are cut between the two and not over the
+// window, which has no limit.
+func (q *Queries) ReportDailySpan(ctx context.Context, arg ReportDailySpanParams) (ReportDailySpanRow, error) {
+	row := q.db.QueryRow(ctx, reportDailySpan, arg.StartedFrom, arg.StartedTo)
+	var i ReportDailySpanRow
+	err := row.Scan(&i.FirstAt, &i.LastAt)
+	return i, err
 }
 
 const reportOverview = `-- name: ReportOverview :one
