@@ -49,6 +49,11 @@ func TestResolveLiveEndpointAndModels(t *testing.T) {
 			"https://dashscope-intl.aliyuncs.com/compatible-mode/v1"},
 		{"provider endpoint elsewhere is ignored", with(map[string]string{"AICC_PROVIDER_ENDPOINT": "wss://api.openai.com/v1/realtime"}), "",
 			"https://dashscope.aliyuncs.com/compatible-mode/v1"},
+		// A workspace deployment is a <workspace>.<region>.maas.aliyuncs.com
+		// host, which carries no "dashscope" in it. Matching on that word alone
+		// sent the run to the public host without saying so (#1251).
+		{"provider endpoint on a workspace host", with(map[string]string{"AICC_PROVIDER_ENDPOINT": "wss://ws-abc123.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"}), "",
+			"https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"},
 		{"env override", with(map[string]string{EnvEndpoint: "https://example.test/x/v1"}), "", "https://example.test/x/v1"},
 		{"flag beats env", with(map[string]string{EnvEndpoint: "https://example.test/x/v1"}), "http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1"},
 	}
@@ -70,6 +75,20 @@ func TestResolveLiveEndpointAndModels(t *testing.T) {
 	got, err := ResolveLive(env(with(map[string]string{EnvBotModel: "bot-env", EnvCallerModel: "caller-env"})), "", "bot-flag", "")
 	if err != nil || got.BotModel != "bot-flag" || got.CallerModel != "caller-env" {
 		t.Errorf("models = %+v, %v", got, err)
+	}
+
+	// The default caller is a model that answers, not the "qwen-turbo" alias,
+	// which returns 404 model_not_found on some accounts and hosts and stopped
+	// every tier 2 run at its first request (#1251).
+	def, err := ResolveLive(env(base), "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.CallerModel == "qwen-turbo" {
+		t.Error("the default caller is qwen-turbo, which does not resolve on every account")
+	}
+	if def.CallerModel == "" {
+		t.Error("the default caller is empty")
 	}
 }
 
