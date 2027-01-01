@@ -1219,7 +1219,7 @@ export interface paths {
         };
         /**
          * KPI aggregates
-         * @description The window defaults to today (local midnight to midnight).
+         * @description The window defaults to today, midnight to midnight in the deployment's time zone (AICC_TIME_ZONE).
          */
         get: operations["getReportOverview"];
         put?: never;
@@ -1239,7 +1239,7 @@ export interface paths {
         };
         /**
          * Per-queue aggregates
-         * @description The window defaults to today.
+         * @description The window defaults to today in the deployment's time zone (AICC_TIME_ZONE).
          */
         get: operations["getReportQueues"];
         put?: never;
@@ -1259,7 +1259,7 @@ export interface paths {
         };
         /**
          * Per-day aggregates
-         * @description The window defaults to today.
+         * @description How many calls started on each day. A day is a calendar day of the deployment's time zone (`timeZone`), whatever zone the database, the host or the caller is in, and is 23 or 25 hours long where that zone changes its clocks. The window defaults to today in that zone. A window that begins or ends inside a day counts that day's calls within the window only.
          */
         get: operations["getReportDaily"];
         put?: never;
@@ -3362,7 +3362,10 @@ export interface components {
             items: components["schemas"]["QueueReport"][];
         };
         DailyReport: {
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description The calendar day in `DailyReportList.timeZone`, written as that date at midnight UTC: `2026-12-31T00:00:00Z` is 31 December. Only the date has a meaning. It is not the instant the day began, so read the date as it is written and do not convert it to another zone.
+             */
             day: string;
             totalCalls: number;
             answeredCalls: number;
@@ -3371,6 +3374,8 @@ export interface components {
         };
         DailyReportList: {
             items: components["schemas"]["DailyReport"][];
+            /** @description The zone the days are cut in: the deployment's time zone, an IANA name such as Asia/Shanghai (AICC_TIME_ZONE; UTC when unset), as in `CDRList.timeZone`. The calls of a row are those of the call records filtered to that day in this zone. */
+            timeZone: string;
         };
         SystemHealth: {
             /** @description Live event-stream subscribers. */
@@ -6872,7 +6877,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description One row per day in the window. */
+            /** @description One row per day of the window on which a call started, the earliest first. A day without calls has no row. */
             200: {
                 headers: {
                     [name: string]: unknown;

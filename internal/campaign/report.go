@@ -113,8 +113,15 @@ func (f ReportFilter) withWindow(now time.Time) (ReportFilter, error) {
 // dayStart is the first instant of the calendar day in Zone that is days after
 // the day of t.
 func (f ReportFilter) dayStart(t time.Time, days int) time.Time {
-	y, m, d := t.In(f.Zone).Date()
-	return wallClock(y, m, d+days, 0, true, f.Zone)
+	return DayStart(t, days, f.Zone)
+}
+
+// DayStart is the first instant of the calendar day in zone that is days after
+// the day of t: its midnight, or the moment the clock jumps into the day where
+// the zone skips midnight.
+func DayStart(t time.Time, days int, zone *time.Location) time.Time {
+	y, m, d := t.In(zone).Date()
+	return wallClock(y, m, d+days, 0, true, zone)
 }
 
 // DayStarts is the first instant of every calendar day of the window in Zone,

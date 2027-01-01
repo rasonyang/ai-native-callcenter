@@ -134,6 +134,22 @@ export function dayWindowIn(
 }
 
 /**
+ * The last `days` whole days in the zone, today included, as `dayWindowIn` gives
+ * them. A zone this browser does not know gives days of UTC: screens call this
+ * as they render, where a throw takes the whole page down.
+ */
+export function lastDaysIn(days: number, timeZone: string): { from?: string; to?: string } {
+  let zone = timeZone
+  try {
+    formatterFor(zone)
+  } catch {
+    zone = 'UTC'
+  }
+  const today = dayOf(wallClockAt(Date.now(), zone))
+  return dayWindowIn(addDays(today, 1 - days), today, zone)
+}
+
+/**
  * An instant as the zone's clock reads it, `YYYY-MM-DD HH:MM:SS`: the year
  * always shows, and the same shape reads the same in every language. A zone
  * this browser does not know shows the instant in UTC with its `Z`, which is

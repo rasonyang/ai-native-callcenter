@@ -814,7 +814,8 @@ language, keeping the same day and never adding a weekday of its own). The call 
 (`GET /cdrs/export`) writes each call's start date and time in it, and the
 call records listing (`GET /cdrs`) returns it as `timeZone`, so a day picked on
 the screen or by an integration selects the same calls as the file exported
-for that day, whatever zone the browser is in. One export covers at most two
+for that day, whatever zone the browser is in. The reports (`GET /reports/daily` and the
+Reports page) cut their days and take "today" in it too. One export covers at most two
 calendar months of that zone. The recordings of the same filter download as
 one zip archive (`GET /cdrs/recordings/export`, "Export recordings" on the
 Call records screen) with the same window rule, at most 150 recordings, the

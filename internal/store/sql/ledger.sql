@@ -468,16 +468,28 @@ WHERE started_at >= $1 AND started_at < $2 AND queue_id IS NOT NULL
 GROUP BY queue_id
 ORDER BY total_calls DESC;
 
+-- When the first and the last call of a window started, NULL for both when it has
+-- none. The days of the daily report are cut between the two and not over the
+-- window, which has no limit.
+-- name: ReportDailySpan :one
+SELECT min(started_at)::timestamptz AS first_at, max(started_at)::timestamptz AS last_at
+FROM cdrs
+WHERE started_at >= sqlc.arg('started_from')::timestamptz AND started_at < sqlc.arg('started_to')::timestamptz;
+
+-- The daily report (GET /reports/daily). day is the place of the call's start
+-- among the first instants of the days (campaign.ReportFilter.DayStarts), from 1.
+-- No zone is named here: the session's is not the deployment's, and the server's
+-- own zone database may not know the deployment's.
 -- name: ReportDaily :many
 SELECT
-    date_trunc('day', started_at)::date                               AS day,
+    width_bucket(started_at, sqlc.arg('day_starts')::timestamptz[])::int AS day,
     count(*)                                                          AS total_calls,
     count(*) FILTER (WHERE status = 'ANSWERED')                       AS answered_calls,
     count(*) FILTER (WHERE is_contained)                              AS contained_calls,
     count(*) FILTER (WHERE missed_reason IN
         ('SHORT_ABANDONED', 'ABANDONED_RINGING', 'ABANDONED_WAITING')) AS abandoned_calls
 FROM cdrs
-WHERE started_at >= $1 AND started_at < $2
+WHERE started_at >= sqlc.arg('first_at')::timestamptz AND started_at <= sqlc.arg('last_at')::timestamptz
 GROUP BY 1
 ORDER BY 1;
 

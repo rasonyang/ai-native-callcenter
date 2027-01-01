@@ -1,17 +1,19 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 
 import { KpiCard } from '@/components/kpi-card'
 import { PageHeader } from '@/components/page-header'
 import { Select } from '@/components/record-dialog'
 import { DataTable, TBody, THead, TableMessage, Td, Th, Tr } from '@/components/table'
+import { Button } from '@/components/ui/button'
 import { describeError } from '@/lib/errors'
 import { requireRole } from '@/lib/guards'
 import { useQueues } from '@/lib/catalog'
 import {
-  formatDuration, useDailyReport, useOverview, useQueueReport,
+  formatDuration, reportDayFormat, useDailyReport, useOverview, useQueueReport, useReportZone,
 } from '@/lib/ledger'
+import { lastDaysIn } from '@/lib/zoned-day'
 
 /** Aggregates over the finished-call ledger for a chosen window. */
 export const Route = createFileRoute('/_app/admin/reports')({
@@ -21,22 +23,15 @@ export const Route = createFileRoute('/_app/admin/reports')({
 
 type Window = 'today' | '7d' | '30d'
 
-/** From/to in RFC3339, local midnight boundaries, matching the API default. */
-function windowRange(window: Window): { from: string; to: string } {
-  const now = new Date()
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const to = new Date(start)
-  to.setDate(to.getDate() + 1)
-  const from = new Date(start)
-  if (window === '7d') from.setDate(from.getDate() - 6)
-  if (window === '30d') from.setDate(from.getDate() - 29)
-  return { from: from.toISOString(), to: to.toISOString() }
-}
+/** How many days a window is, today included. Today is the server's own default. */
+const DAYS = { '7d': 7, '30d': 30 }
 
 function ReportsPage() {
   const { t, i18n } = useTranslation()
   const [window, setWindow] = useState<Window>('today')
-  const { from, to } = useMemo(() => windowRange(window), [window])
+  // Days are the deployment's, whatever zone the browser is in.
+  const zone = useReportZone()
+  const { from, to } = window === 'today' || !zone ? {} : lastDaysIn(DAYS[window], zone)
 
   const overview = useOverview(from, to)
   const byQueue = useQueueReport(from, to)
@@ -46,9 +41,7 @@ function ReportsPage() {
   const queueName = (queueId: string | null) =>
     queues.data?.items.find((q) => q.id === queueId)?.name ?? t('reports.unknownQueue')
 
-  const dayFormat = new Intl.DateTimeFormat(i18n.language, {
-    month: 'short', day: 'numeric', weekday: 'short',
-  })
+  const formatDay = reportDayFormat(i18n.language, { month: 'short', day: 'numeric', weekday: 'short' })
   const data = overview.data
 
   return (
@@ -59,6 +52,7 @@ function ReportsPage() {
         actions={
           <Select
             value={window}
+            disabled={!zone}
             onChange={(next) => setWindow(next as Window)}
             options={[
               { value: 'today', label: t('reports.today') },
@@ -149,12 +143,24 @@ function ReportsPage() {
           </THead>
           <TBody>
             {daily.isPending && <TableMessage colSpan={5}>{t('common.loading')}</TableMessage>}
+            {/* The period menu waits for this report's zone, so its failure must
+                show and be recoverable here. */}
+            {daily.isError && (
+              <TableMessage colSpan={5}>
+                <span className="flex items-center justify-between gap-4">
+                  {describeError(daily.error, t)}
+                  <Button variant="outline" size="sm" disabled={daily.isFetching} onClick={() => void daily.refetch()}>
+                    {t('routeError.retry')}
+                  </Button>
+                </span>
+              </TableMessage>
+            )}
             {daily.data?.items.length === 0 && (
               <TableMessage colSpan={5}>{t('reports.noCalls')}</TableMessage>
             )}
             {daily.data?.items.map((row) => (
               <Tr key={row.day}>
-                <Td>{dayFormat.format(new Date(row.day))}</Td>
+                <Td>{formatDay(row.day)}</Td>
                 <Td align="right" className="tabular">{row.totalCalls}</Td>
                 <Td align="right" className="tabular">{row.answeredCalls}</Td>
                 <Td align="right" className="tabular">{row.containedCalls}</Td>

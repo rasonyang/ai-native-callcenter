@@ -154,7 +154,7 @@ func TestRowsEndedByTheRemovedSessionExpiredCauseStillRead(t *testing.T) {
 		t.Errorf("overview = %d calls, %d answered; want %d and %d",
 			overview.TotalCalls, overview.AnsweredCalls, total, wantAnswered)
 	}
-	daily, err := e.ledger.ReportDaily(ctx, origin.Add(-24*time.Hour), origin.Add(24*time.Hour))
+	daily, err := e.ledger.ReportDaily(ctx, origin.Add(-24*time.Hour), origin.Add(24*time.Hour), time.UTC)
 	if err != nil {
 		t.Fatalf("ReportDaily: %v", err)
 	}

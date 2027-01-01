@@ -165,7 +165,7 @@ export const ledgerApi = {
     request<{ items: QueueReport[] }>(`/reports/queues${query({ from, to })}`),
 
   daily: (from?: string, to?: string) =>
-    request<{ items: DailyReport[] }>(`/reports/daily${query({ from, to })}`),
+    request<components['schemas']['DailyReportList']>(`/reports/daily${query({ from, to })}`),
 }
 
 /**
@@ -319,6 +319,23 @@ export function useDailyReport(from?: string, to?: string) {
     queryKey: [...REPORTS_KEY, 'daily', from, to],
     queryFn: () => ledgerApi.daily(from, to),
   })
+}
+
+/**
+ * The zone report days are cut in, as today's report names it: its window is
+ * the server's default, so asking for it needs no zone. Undefined until then.
+ */
+export function useReportZone(): string | undefined {
+  return useDailyReport().data?.timeZone
+}
+
+/**
+ * A formatter for `DailyReport.day`, a calendar date written as its midnight
+ * in UTC. Read in any other zone it could be the day before.
+ */
+export function reportDayFormat(language: string, parts: Intl.DateTimeFormatOptions) {
+  const format = new Intl.DateTimeFormat(language, { ...parts, timeZone: 'UTC' })
+  return (day: string) => format.format(new Date(day))
 }
 
 /** mm:ss for tables; hours only appear when a call actually lasted that long. */
