@@ -578,8 +578,10 @@ function QueueCard({ signedIn }: { signedIn: boolean }) {
 
 function QueueRow({ queue, waiting }: { queue: StaffedQueue; waiting: WaitingCall[] }) {
   const { t } = useTranslation()
-  // The front of the line is the longest wait, which is who the queue serves
-  // next; the list arrives in that order, so it is the first of this queue's.
+  // The front of the line is the longest wait; the list arrives in that order, so
+  // it is the first of this queue's. That is who the queue serves next, but for a
+  // caller who got their old place back: their wait counts from the resume, while
+  // the queue keeps their old place.
   const front = waiting[0]
   const waitedSec = useElapsedSec(front?.joinedAt)
   const isBreached = queue.slaThresholdSec > 0 && waitedSec > queue.slaThresholdSec

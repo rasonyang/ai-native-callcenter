@@ -393,7 +393,10 @@ type QueueFacts struct {
 	// StayID is the switch's own id of this passage (SwitchEvent.QueueStayID).
 	StayID string `json:"-"`
 	// IsResumed is SwitchEvent.IsResumed: StayID may be an earlier stay's too.
-	IsResumed    bool       `json:"-"`
+	IsResumed bool `json:"-"`
+	// isFromBridge says the stay was opened by its bridge and nothing else has
+	// been heard of it.
+	isFromBridge bool
 	JoinedAt     time.Time  `json:"joinedAt,omitzero"`
 	BridgedAt    time.Time  `json:"bridgedAt,omitzero"`
 	LeftAt       time.Time  `json:"leftAt,omitzero"`
@@ -462,34 +465,68 @@ func (c *Call) joinQueue(ev SwitchEvent) {
 	if ev.JoinedAt.IsZero() {
 		ev.JoinedAt = ev.OccurredAt
 	}
-	c.queueStayOf(ev)
+	c.queueStayOf(ev).isFromBridge = false
+}
+
+// moveBridgeToResume moves the bridge of a resumed stay off the earlier stay with
+// its id, where it went when the resume was not known (#1235). The earlier stay
+// keeps what else was heard of it. When that is nothing it is dropped: the bridge
+// alone opened it, with the time of a first join that may be another call's.
+func (c *Call) moveBridgeToResume(resume SwitchEvent) {
+	i := slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool {
+		return s.StayID == resume.QueueStayID && s.JoinedAt.Before(resume.JoinedAt) &&
+			!s.BridgedAt.Before(resume.JoinedAt)
+	})
+	if i < 0 {
+		return
+	}
+	earlier := c.QueueStays[i]
+	if earlier.isFromBridge && earlier.LeftAt.IsZero() {
+		c.QueueStays = slices.Delete(c.QueueStays, i, i+1)
+	} else {
+		c.QueueStays[i].BridgedAt, c.QueueStays[i].AgentID = time.Time{}, nil
+	}
+	stay := c.queueStayOf(resume)
+	if stay.BridgedAt.IsZero() {
+		stay.BridgedAt, stay.AgentID = earlier.BridgedAt, earlier.AgentID
+	}
+	if stay.QueueID == nil {
+		stay.QueueID = earlier.QueueID
+	}
 }
 
 // queueStayOf is the stay a queue event belongs to: the one with the event's id,
 // as in the waiting line (WaitingLine.leave), opened from the event when its join
-// was missed. Of several stays with that id it is the latest, and an event of a
-// resumed passage never means a stay with another joined time. Only an event that
-// names no stay, which is a bridge read off the switch's channels (replayBridge),
-// is placed by its joined time (QueueStay).
+// was missed. Of several stays with that id an event of a resumed passage means the
+// one with its joined time. Any other event means the latest that had begun when it
+// happened: the time of a resume is forgotten with the end of its passage
+// (WaitingLine.placeResumed), and an end from before a resume may come after it
+// (#1235). Only an event that names no stay, which is a bridge read off the switch's
+// channels (replayBridge), is placed by its joined time (QueueStay).
 func (c *Call) queueStayOf(ev SwitchEvent) *QueueFacts {
 	if ev.QueueStayID == "" {
 		return c.QueueStay(ev.Queue, ev.JoinedAt)
 	}
-	latest := func() *QueueFacts {
+	find := func() *QueueFacts {
 		for i := len(c.QueueStays) - 1; i >= 0; i-- {
-			if s := &c.QueueStays[i]; s.StayID == ev.QueueStayID && (!ev.IsResumed || s.JoinedAt.Equal(ev.JoinedAt)) {
+			s := &c.QueueStays[i]
+			if s.StayID != ev.QueueStayID {
+				continue
+			}
+			if (ev.IsResumed && s.IsResumed && s.JoinedAt.Equal(ev.JoinedAt)) ||
+				(!ev.IsResumed && (!s.IsResumed || ev.isAfterStart(s.JoinedAt))) {
 				return s
 			}
 		}
 		return nil
 	}
-	if stay := latest(); stay != nil {
+	if stay := find(); stay != nil {
 		return stay
 	}
 	c.QueueStays = append(c.QueueStays, QueueFacts{Name: ev.Queue, StayID: ev.QueueStayID,
-		IsResumed: ev.IsResumed, JoinedAt: ev.JoinedAt})
+		IsResumed: ev.IsResumed, JoinedAt: ev.JoinedAt, isFromBridge: ev.Kind == KindQueueBridgeStart})
 	sortQueueStays(c.QueueStays)
-	return latest()
+	return find()
 }
 
 // Without the switch's id a stay is identified by its queue and the second the

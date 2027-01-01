@@ -509,3 +509,229 @@ func TestABridgeMissedWithItsResumeIsOnTheResumedStay(t *testing.T) {
 		}
 	})
 }
+
+// The member list is read on a reconnect before the events the switch had queued
+// are handled, or after a bridge whose resume was missed. An event from before
+// the resume is then of the passage it happened in, and the bridge after it is of
+// the resumed one (#1235).
+func TestEventsAroundAResumeAreOnTheStayTheyHappenedIn(t *testing.T) {
+	t.Parallel()
+	const (
+		timedOut = "support join 10 bridge - left 40 cause Cancel/TIMEOUT wait 30"
+		resumed  = "support join 60 bridge 70 left 250 cause Terminated/ wait 10"
+	)
+	// read is the member list read with the caller waiting since resumed.
+	read := func(r *requeued, resumed int) {
+		r.listsResumed("s1", "support", 10, resumed, 0, "Waiting")
+		r.adopt(resumed+5, r.trunk)
+		r.c.ReconcileWaiting(r.t.Context())
+		r.wantWaitingSince("after the member list", resumed)
+	}
+	// answered is the bridge at sec, heard, and the end at 250 s. Both have the
+	// time of the first join.
+	answered := func(r *requeued, sec int) {
+		r.bridged(sec, 10, "s1", "support", r.phone)
+		r.wantNobodyWaiting("after the bridge")
+		r.over(10, "s1", "support")
+	}
+	for _, tc := range []struct {
+		name  string
+		call  func(r *requeued)
+		stays []string
+		// The rows of the journey but for the joins, sorted.
+		rows []string
+	}{
+		{"the timeout and the resume after the member list", func(r *requeued) {
+			read(r, 60)
+			r.timeOut()
+			r.wantWaitingSince("after the late timeout", 60)
+			r.resume(60, "s1", "support")
+			r.wantWaitingSince("after the late resume", 60)
+			answered(r, 70)
+			r.wantJoinedRows(2)
+		}, []string{timedOut, resumed}, []string{"ABANDONED 30000", "BRIDGED 10000", "LEFT 190000"}},
+		{"the resume alone after the member list", func(r *requeued) {
+			r.timeOut()
+			read(r, 60)
+			r.resume(60, "s1", "support")
+			r.wantWaitingSince("after the late resume", 60)
+			answered(r, 70)
+		}, []string{timedOut, resumed}, []string{"ABANDONED 30000", "BRIDGED 10000", "LEFT 190000"}},
+		{"the timeout in the second of the resume", func(r *requeued) {
+			read(r, 60)
+			r.left(60, 10, "s1", "support", "Cancel", "TIMEOUT")
+			r.wantWaitingSince("after the late timeout", 60)
+			r.resume(60, "s1", "support")
+			answered(r, 70)
+		}, []string{"support join 10 bridge - left 60 cause Cancel/TIMEOUT wait 50", resumed},
+			[]string{"ABANDONED 50000", "BRIDGED 10000", "LEFT 190000"}},
+		{"the resumed stay over in the second of the resume", func(r *requeued) {
+			read(r, 60)
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.left(60, 60, "s1", "support", "Cancel", "BREAK_OUT")
+			r.wantNobodyWaiting("after the end")
+			r.end(61, r.trunk, normal, normal)
+		}, []string{timedOut, "support join 60 bridge - left 60 cause Cancel/BREAK_OUT wait 0"},
+			[]string{"ABANDONED 0", "ABANDONED 30000"}},
+		{"resumed twice, the end of the second passage late", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			read(r, 120)
+			r.left(90, 60, "s1", "support", "Cancel", "TIMEOUT")
+			r.wantWaitingSince("after the late timeout", 120)
+			r.resume(120, "s1", "support")
+			answered(r, 130)
+		}, []string{timedOut, "support join 60 bridge - left 90 cause Cancel/TIMEOUT wait 29",
+			"support join 120 bridge 130 left 250 cause Terminated/ wait 10"},
+			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 10000", "LEFT 130000"}},
+		{"resumed twice, everything after the first join late", func(r *requeued) {
+			read(r, 120)
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.wantWaitingSince("after the late first resume", 120)
+			r.left(90, 60, "s1", "support", "Cancel", "TIMEOUT")
+			r.resume(120, "s1", "support")
+			r.wantWaitingSince("after the late second resume", 120)
+			answered(r, 130)
+			r.wantJoinedRows(3)
+		}, []string{timedOut, "support join 60 bridge - left 90 cause Cancel/TIMEOUT wait 29",
+			"support join 120 bridge 130 left 250 cause Terminated/ wait 10"},
+			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 10000", "LEFT 130000"}},
+		// The row of the bridge is written at once, with the wait the bridge carried:
+		// that from the first join. The member list moves the stay's bridge alone.
+		{"the bridge heard, its resume missed", func(r *requeued) {
+			r.timeOut()
+			r.bridged(70, 10, "s1", "support", r.phone)
+			if rows := r.journey.written(); !slices.Contains(rows, "BRIDGED 60000") {
+				r.t.Errorf("rows during the conversation %q, want the bridge's", rows)
+			}
+			r.listsResumed("s1", "support", 10, 60, 70, "Answered")
+			r.adopt(80, r.trunk)
+			r.c.ReconcileWaiting(r.t.Context())
+			r.c.ReconcileWaiting(r.t.Context())
+			r.wantNobodyWaiting("after the member list")
+			r.over(10, "s1", "support")
+		}, []string{timedOut, resumed}, []string{"ABANDONED 30000", "BRIDGED 60000", "LEFT 190000"}},
+		// Nothing tells the time of the resume.
+		{"the bridge heard, its resume missed and never listed", func(r *requeued) {
+			r.timeOut()
+			r.bridged(70, 10, "s1", "support", r.phone)
+			r.over(10, "s1", "support")
+		}, []string{"support join 10 bridge 70 left 250 cause Terminated/ wait 60"},
+			[]string{"ABANDONED 30000", "BRIDGED 60000", "LEFT 240000"}},
+		{"resumed twice, the bridge heard and the second resume missed", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.left(90, 60, "s1", "support", "Cancel", "TIMEOUT")
+			r.bridged(130, 10, "s1", "support", r.phone)
+			r.listsResumed("s1", "support", 10, 120, 130, "Answered")
+			r.adopt(140, r.trunk)
+			r.c.ReconcileWaiting(r.t.Context())
+			r.over(10, "s1", "support")
+		}, []string{timedOut, "support join 60 bridge - left 90 cause Cancel/TIMEOUT wait 29",
+			"support join 120 bridge 130 left 250 cause Terminated/ wait 10"},
+			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 120000", "LEFT 130000"}},
+		// The end of the second passage has taken the time of its resume with it, and
+		// no member list tells of another.
+		{"resumed and timed out again, the bridge after it", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.left(90, 60, "s1", "support", "Cancel", "TIMEOUT")
+			r.bridged(130, 10, "s1", "support", r.phone)
+			r.over(10, "s1", "support")
+		}, []string{timedOut, "support join 60 bridge 130 left 250 cause Terminated/ wait 69"},
+			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 120000", "LEFT 240000"}},
+		// The controls: nothing changes.
+		{"joined again under a new member id", func(r *requeued) {
+			r.timeOut()
+			r.join(60, "s2", "support")
+			r.lists("s2", "support", 60, 0, "Waiting")
+			r.adopt(65, r.trunk)
+			r.c.ReconcileWaiting(r.t.Context())
+			r.wantWaitingSince("after the member list", 60)
+			r.bridged(70, 60, "s2", "support", r.phone)
+			r.over(60, "s2", "support")
+		}, []string{timedOut, resumed}, []string{"ABANDONED 30000", "BRIDGED 10000", "LEFT 190000"}},
+		{"everything heard in order", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			read(r, 60)
+			answered(r, 70)
+		}, []string{timedOut, strings.Replace(resumed, "wait 10", "wait 9", 1)},
+			[]string{"ABANDONED 30000", "BRIDGED 9951", "LEFT 189951"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRequeued(t)
+				tc.call(r)
+				if got := r.stays(); !slices.Equal(got, tc.stays) {
+					t.Errorf("stays\n got %s\nwant %s", strings.Join(got, "\n     "), strings.Join(tc.stays, "\n     "))
+				}
+				rows := slices.DeleteFunc(r.journey.written(), func(row string) bool { return strings.HasPrefix(row, "JOINED") })
+				slices.Sort(rows)
+				if !slices.Equal(rows, tc.rows) {
+					t.Errorf("rows %q, want %q", rows, tc.rows)
+				}
+			})
+		})
+	}
+}
+
+// bridgeBeingHandled is the queues of a caller whose bridge is being handled: it
+// calls during once, after the bridge is placed and before the call has it.
+type bridgeBeingHandled struct {
+	supportAndSecondQueue
+	during func()
+}
+
+func (q *bridgeBeingHandled) QueueByName(ctx context.Context, name string) (QueueSummary, bool) {
+	if during := q.during; during != nil {
+		q.during = nil
+		during()
+	}
+	return q.supportAndSecondQueue.QueueByName(ctx, name)
+}
+
+// The member list is handled while the bridge whose resume was missed is. The
+// bridge is on its stay before the list looks for it, so it is moved (#1235).
+func TestABridgeHandledAlongWithTheMemberListIsOnTheResumedStay(t *testing.T) {
+	t.Parallel()
+	r := newRequeued(t)
+	r.timeOut()
+	r.adopt(65, r.trunk)
+	r.listsResumed("s1", "support", 10, 60, 70, "Answered")
+	reconciled := make(chan struct{})
+	r.c.AttachQueues(&bridgeBeingHandled{during: func() {
+		go func() {
+			defer close(reconciled)
+			r.c.ReconcileWaiting(context.Background())
+		}()
+		// It has to wait for the bridge. The time only lets it finish when it does not.
+		select {
+		case <-reconciled:
+			t.Error("the member list was handled in the middle of the bridge")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}})
+	r.bridged(70, 10, "s1", "support", r.phone)
+	<-reconciled
+	r.over(10, "s1", "support")
+	want := []string{
+		"support join 10 bridge - left 40 cause Cancel/TIMEOUT wait 30",
+		"support join 60 bridge 70 left 250 cause Terminated/ wait 10",
+	}
+	if got := r.stays(); !slices.Equal(got, want) {
+		t.Errorf("stays\n got %s\nwant %s", strings.Join(got, "\n     "), strings.Join(want, "\n     "))
+	}
+}
+
+// wantWaitingSince checks that the caller is on the waiting line once, since sec.
+func (r *requeued) wantWaitingSince(when string, sec int) {
+	r.t.Helper()
+	waiting := r.c.AllWaitingCalls()
+	if len(waiting) != 1 || waiting[0].JoinedAt.Unix() != at(sec).Unix() {
+		r.t.Errorf("%s waiting: %+v, want the caller once, since %d s", when, waiting, sec)
+	}
+}

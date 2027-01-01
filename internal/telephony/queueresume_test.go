@@ -386,6 +386,57 @@ func TestARestartDuringTheConversationKeepsTheTimeOfTheResume(t *testing.T) {
 	}
 }
 
+// The caller hung up, called back and resumed, and only the bridge of the new call
+// was heard. It has the time of the first join, which was in the other call, so
+// the new call has one stay, that of the resume (#1235).
+func TestABridgeOfACallerWhoResumedInANewCallIsOnTheResumedStay(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		row := strings.Replace(resumedRow("Answered"), "caller-1", "caller-2", 1)
+		c, _ := reconcileFixture(t, switchHolding(map[string][]string{"support-zh": {row}}, nil))
+		ledger := &queueLedger{}
+		c.AttachCDR(NewCDRAssembler(ledger, nil, nil, quietLog()))
+		firstCall := onACall(t, c, "caller-1")
+		first := resumableStay("caller-1")
+		c.Handle(t.Context(), first.start())
+		c.Handle(t.Context(), first.canceled(firstJoin, timedOut, "TIMEOUT"))
+		secondCall := uuid.Must(uuid.NewV7())
+		c.Handle(t.Context(), raw("CHANNEL_CREATE", "caller-2", "inbound",
+			stampedAt(100, map[string]string{"variable_aicc_call_id": secondCall.String()})))
+		second := resumableStay("caller-2")
+		c.Handle(t.Context(), second.bridged(at(120)))
+		c.ReconcileWaiting(t.Context())
+		c.Handle(t.Context(), second.ended(at(150), "Terminated", ""))
+
+		stays := snapshotOf(t, c.registry, firstCall).QueueStays
+		if len(stays) != 1 {
+			t.Fatalf("stays of the first call = %+v, want one", stays)
+		}
+		checkFirstStay(t, stays[0])
+		stays = snapshotOf(t, c.registry, secondCall).QueueStays
+		if len(stays) != 1 {
+			t.Fatalf("stays of the new call = %+v, want one", stays)
+		}
+		if s := stays[0]; !s.JoinedAt.Equal(at(108)) || !s.BridgedAt.Equal(at(120)) || !s.LeftAt.Equal(at(150)) ||
+			s.Cause != "Terminated" || s.QueueID == nil || *s.QueueID != supportZH.ID || stayWaitSec(s) != 12 {
+			t.Errorf("stay of the new call = %+v, want joined at the resume, bridged and ended", s)
+		}
+		if line := c.AllWaitingCalls(); len(line) != 0 {
+			t.Errorf("waiting line = %+v, want nobody", line)
+		}
+
+		// The rows are written in the background, in no order. That of the bridge was
+		// written before the resume was known, with the wait from the first join.
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		slices.Sort(ledger.rows)
+		want := []string{"support-zh ABANDONED 30000", "support-zh BRIDGED 72000", "support-zh JOINED 0", "support-zh LEFT 42000"}
+		if !slices.Equal(ledger.rows, want) {
+			t.Errorf("queue_events = %q, want %q", ledger.rows, want)
+		}
+	})
+}
+
 func TestStaysWithOneMemberIDSurviveAMerge(t *testing.T) {
 	t.Parallel()
 	c, _ := waitingFixture(t)
