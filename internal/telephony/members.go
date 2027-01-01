@@ -26,6 +26,9 @@ type QueueMember struct {
 	ChannelID string
 	Number    string
 	JoinedAt  time.Time
+	// IsResumed says JoinedAt is when the caller got an old place back
+	// (SwitchEvent.IsResumed).
+	IsResumed bool
 	// StartedAt is when the call itself began, which the switch reports
 	// alongside the join. A call adopted after a restart needs its real start:
 	// stamping it with the moment we noticed would make every recovered call's
@@ -96,7 +99,7 @@ func (a *Adapter) QueueMembers(queue string) ([]QueueMember, error) {
 }
 
 // Column positions in mod_callcenter's member listing. Named rather than
-// inlined because eight of the seventeen are read and the header is the only
+// inlined because nine of the seventeen are read and the header is the only
 // thing that says which.
 const (
 	memberColQueue       = 0
@@ -106,6 +109,7 @@ const (
 	memberColCIDNumber   = 4
 	memberColSystemEpoch = 6
 	memberColJoinedEpoch = 7
+	memberColRejoined    = 8
 	memberColState       = 15
 	memberColCount       = 17
 )
@@ -121,7 +125,8 @@ const (
 // wait to zero, so a call that had been queued for two minutes would report as
 // new and the queue's service level would improve for having lost track of
 // them. A member with no usable join time is dropped, because a waiting time
-// invented here is worse.
+// invented here is worse. A resume leaves joined_epoch at the first join and
+// sets rejoined_epoch, which is 0 until then.
 func parseQueueMembers(out string) []QueueMember {
 	members, _ := readQueueMembers(out)
 	return members
@@ -163,6 +168,9 @@ func readQueueMembers(out string) (members []QueueMember, unread int) {
 			Number:      strings.TrimSpace(parts[memberColCIDNumber]),
 			JoinedAt:    time.Unix(joined, 0).UTC(),
 			State:       state,
+		}
+		if rejoined, err := strconv.ParseInt(fromEnd[memberColRejoined], 10, 64); err == nil && rejoined > 0 {
+			member.JoinedAt, member.IsResumed = time.Unix(rejoined, 0).UTC(), true
 		}
 		// The call's own start, where the switch reports one. Unlike the join
 		// time this is not worth dropping a member over: a caller in a queue

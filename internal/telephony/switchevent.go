@@ -426,8 +426,12 @@ type SwitchEvent struct {
 	MemberChannelID string
 	// QueueStayID is the switch's id of one passage through a queue, on every
 	// event of that passage: a caller who joins again, even the same queue,
-	// has a new one.
+	// has a new one, unless the queue gives them their old place back.
 	QueueStayID string
+	// IsResumed says the passage began with the caller getting their old place
+	// back. Its id is then an earlier passage's too, and JoinedAt, the time of
+	// the resume, tells the two apart (WaitingLine.placeResumed).
+	IsResumed bool
 	// ParentChannelID names the channel whose dialplan raised this leg. It is
 	// the same idea as MemberChannelID for a case mod_callcenter knows nothing
 	// about: one extension calling another.
@@ -755,6 +759,10 @@ func normalizeCallcenter(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 	switch ev.Get("CC-Action") {
 	case "member-queue-start":
 		out.Kind = KindQueueMemberJoined
+	case "member-queue-resume":
+		out.Kind = KindQueueMemberJoined
+		out.IsResumed = true
+		out.JoinedAt = out.OccurredAt
 	case "member-queue-end":
 		out.Kind = KindQueueMemberLeft
 		out.Cause = ev.Get("CC-Cause")

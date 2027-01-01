@@ -391,7 +391,9 @@ type QueueFacts struct {
 	// with it through a merge and the current stay is its only source.
 	QueueID *uuid.UUID `json:"-"`
 	// StayID is the switch's own id of this passage (SwitchEvent.QueueStayID).
-	StayID       string     `json:"-"`
+	StayID string `json:"-"`
+	// IsResumed is SwitchEvent.IsResumed: StayID may be an earlier stay's too.
+	IsResumed    bool       `json:"-"`
 	JoinedAt     time.Time  `json:"joinedAt,omitzero"`
 	BridgedAt    time.Time  `json:"bridgedAt,omitzero"`
 	LeftAt       time.Time  `json:"leftAt,omitzero"`
@@ -417,10 +419,14 @@ func (s QueueFacts) isWaitingAt(at time.Time) bool {
 
 // stayOfMember is the stay in queue name that a listed member is in: the one the
 // call has, or, its join having been missed, a new one with the switch's id and
-// join time, which is not on the call yet (#1229). A call with no stay at all was
-// adopted after its wait, and gets none.
+// join time, which is not on the call yet (#1229). A resumed member has the id of
+// the stay they resumed as well, so theirs is the one that began with the resume
+// (#1198). A call with no stay at all was adopted after its wait, and gets none.
 func (c *Call) stayOfMember(name string, m QueueMember) (stay QueueFacts, ok bool) {
-	i := slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool { return s.StayID == m.QueueStayID })
+	i := slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool {
+		return s.StayID == m.QueueStayID && s.IsResumed == m.IsResumed &&
+			(!m.IsResumed || sameJoin(s.JoinedAt, m.JoinedAt))
+	})
 	if i < 0 {
 		i = slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool {
 			return s.StayID == "" && s.Name == name && sameJoin(s.JoinedAt, m.JoinedAt)
@@ -429,21 +435,25 @@ func (c *Call) stayOfMember(name string, m QueueMember) (stay QueueFacts, ok boo
 	if i >= 0 {
 		return c.QueueStays[i], true
 	}
-	return QueueFacts{Name: name, StayID: m.QueueStayID, JoinedAt: m.JoinedAt}, len(c.QueueStays) > 0
+	return QueueFacts{Name: name, StayID: m.QueueStayID, IsResumed: m.IsResumed, JoinedAt: m.JoinedAt},
+		len(c.QueueStays) > 0
 }
 
 // isJoinOfBridged reports whether ev is a join that arrives after its stay's
 // bridge, which a reconnect found first (replayBridge): the caller no longer
-// waits, and the join does not put them back on the waiting line (#1229).
+// waits, and the join does not put them back on the waiting line (#1229). A resume
+// later than the bridge is not that join but a new wait under the same id (#1198).
 func (c *Call) isJoinOfBridged(ev SwitchEvent) bool {
 	return ev.Kind == KindQueueMemberJoined && ev.QueueStayID != "" &&
 		slices.ContainsFunc(c.QueueStays, func(s QueueFacts) bool {
-			return s.StayID == ev.QueueStayID && !s.BridgedAt.IsZero()
+			return s.StayID == ev.QueueStayID && !s.BridgedAt.IsZero() &&
+				(!ev.IsResumed || !ev.JoinedAt.After(s.BridgedAt))
 		})
 }
 
-// joinQueue records a member-queue-start. The switch gives each join an id of its
-// own, so a join is the stay that has its id and otherwise a new one (#1183).
+// joinQueue records a member-queue-start or -resume. The switch gives each start
+// an id of its own, so a join is the stay that has its id and otherwise a new one
+// (#1183); a resume has the id of the stay it resumes and is a new one (#1198).
 func (c *Call) joinQueue(ev SwitchEvent) {
 	if ev.QueueStayID == "" {
 		c.JoinQueue(ev.Queue, ev.JoinedAt, ev.OccurredAt)
@@ -457,18 +467,29 @@ func (c *Call) joinQueue(ev SwitchEvent) {
 
 // queueStayOf is the stay a queue event belongs to: the one with the event's id,
 // as in the waiting line (WaitingLine.leave), opened from the event when its join
-// was missed. Only an event that names no stay, which is a bridge replayed on a
-// stay without an id (replayBridge), is placed by its joined time (QueueStay).
+// was missed. Of several stays with that id it is the latest, and an event of a
+// resumed passage never means a stay with another joined time. Only an event that
+// names no stay, which is a bridge read off the switch's channels (replayBridge),
+// is placed by its joined time (QueueStay).
 func (c *Call) queueStayOf(ev SwitchEvent) *QueueFacts {
 	if ev.QueueStayID == "" {
 		return c.QueueStay(ev.Queue, ev.JoinedAt)
 	}
-	hasID := func(s QueueFacts) bool { return s.StayID == ev.QueueStayID }
-	if !slices.ContainsFunc(c.QueueStays, hasID) {
-		c.QueueStays = append(c.QueueStays, QueueFacts{Name: ev.Queue, StayID: ev.QueueStayID, JoinedAt: ev.JoinedAt})
-		sortQueueStays(c.QueueStays)
+	latest := func() *QueueFacts {
+		for i := len(c.QueueStays) - 1; i >= 0; i-- {
+			if s := &c.QueueStays[i]; s.StayID == ev.QueueStayID && (!ev.IsResumed || s.JoinedAt.Equal(ev.JoinedAt)) {
+				return s
+			}
+		}
+		return nil
 	}
-	return &c.QueueStays[slices.IndexFunc(c.QueueStays, hasID)]
+	if stay := latest(); stay != nil {
+		return stay
+	}
+	c.QueueStays = append(c.QueueStays, QueueFacts{Name: ev.Queue, StayID: ev.QueueStayID,
+		IsResumed: ev.IsResumed, JoinedAt: ev.JoinedAt})
+	sortQueueStays(c.QueueStays)
+	return latest()
 }
 
 // Without the switch's id a stay is identified by its queue and the second the
@@ -607,14 +628,16 @@ func (c *Call) latestStayIndex(name string) int {
 
 // MergeQueueStays folds another call's stays into this one's (#283): both
 // halves of a merged call keep their passages. A stay present on both is one
-// stay — the same identity the events use: the switch's id, or without one the
-// same queue, joined within the slack (sameJoin) — and what either half learnt
-// about it is kept; its joined stamp is the kept half's.
+// stay — the same identity the events use: the switch's id, with the joined time
+// when the stay is a resumed one, or without an id the same queue, joined within
+// the slack (sameJoin) — and what either half learnt about it is kept; its joined
+// stamp is the kept half's.
 func (c *Call) MergeQueueStays(stays []QueueFacts) {
 	for _, in := range stays {
 		i := slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool {
 			if s.StayID != "" && in.StayID != "" {
-				return s.StayID == in.StayID
+				return s.StayID == in.StayID && s.IsResumed == in.IsResumed &&
+					(!s.IsResumed || s.JoinedAt.Equal(in.JoinedAt))
 			}
 			return s.Name == in.Name && sameJoin(s.JoinedAt, in.JoinedAt)
 		})

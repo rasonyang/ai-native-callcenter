@@ -209,8 +209,8 @@ func (c *Coordinator) replayBridge(ctx context.Context, near, far dumped, member
 	if far.variable("cc_member_session_uuid") == nearID && c.isTrueOf(nearID, func(call *Call) (isMissed bool) {
 		if isListed {
 			stay, isMissed = call.stayOfMember(queue, member)
-			// An end heard of the stay the queue lists as answered was not its
-			// last: the switch resumes an abandoned wait under the same id.
+			// The queue lists this stay as answered, so an end heard of it came
+			// after the bridge, though its whole second may be before it.
 			if stay.StayID == member.QueueStayID {
 				stay.LeftAt = time.Time{}
 			}
@@ -224,8 +224,8 @@ func (c *Coordinator) replayBridge(ctx context.Context, near, far dumped, member
 		// an earlier one, its end missed, which the bridge's own stay id would leave.
 		c.queueLeft(ctx, nearID, SwitchEvent{OccurredAt: since})
 		c.handle(ctx, SwitchEvent{Kind: KindQueueBridgeStart, OccurredAt: since, JoinedAt: stay.JoinedAt,
-			QueueStayID: stay.StayID, ChannelID: nearID, MemberChannelID: nearID, AgentChannelID: farID,
-			AgentName: far.variable("cc_agent"), Queue: queue})
+			QueueStayID: stay.StayID, IsResumed: stay.IsResumed, ChannelID: nearID, MemberChannelID: nearID,
+			AgentChannelID: farID, AgentName: far.variable("cc_agent"), Queue: queue})
 	}
 	if !c.lacksBridge(nearID, farID, since) || !c.lacksBridge(farID, nearID, since) {
 		return
