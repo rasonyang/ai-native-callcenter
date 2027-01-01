@@ -634,8 +634,8 @@ func (a *callActions) answerCutClosingLine() {
 
 // canHearOut reports whether a customer who speaks over the last of the closing
 // line is heard out before the call ends (#1245): on a campaign call whose lead
-// is not DO_NOT_CALL already, stored or owed. Asked without mu: a lead write holds leadMu and
-// then takes mu (takeRequest).
+// is not DO_NOT_CALL already, stored or owed. Asked without mu: a lead write
+// holds leadMu and then takes mu (takeRequest).
 func (a *callActions) canHearOut() bool {
 	a.leadMu.Lock()
 	defer a.leadMu.Unlock()
@@ -673,8 +673,9 @@ func (a *callActions) isHearingOut() bool {
 }
 
 // takeRequest lets the customer hear the answer to the do-not-call request that
-// has just been recorded, or is owed: it is the next turn, which the tool's answer asks
-// for, and the call ends on its playback. Nothing outside hearOutLocked's wait.
+// has just been recorded, or is owed: it is the next turn, which the tool's
+// answer asks for, and the call ends on its playback. Nothing outside
+// hearOutLocked's wait.
 func (a *callActions) takeRequest() {
 	a.mu.Lock()
 	defer a.mu.Unlock()

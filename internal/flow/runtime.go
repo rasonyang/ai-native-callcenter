@@ -42,10 +42,10 @@ type Runtime struct {
 	// the time limit).
 	leadCtx context.Context
 	// lastLead is the intent of the last lead this call recorded, or of the
-	// do-not-call request it took and owes (requestDebt), and
-	// lastLeadBy who recorded it (a tool's name, or "phase <id>"), for the log
-	// of a lead that replaces it. lastLead also keeps a DO_NOT_CALL once the
-	// call is closing (IsDoNotCallKept).
+	// do-not-call request it took and owes (requestDebt), and lastLeadBy who
+	// recorded it (a tool's name, or "phase <id>"), for the log of a lead that
+	// replaces it. lastLead also keeps a DO_NOT_CALL once the call is closing
+	// (IsDoNotCallKept).
 	lastLead, lastLeadBy string
 	// wrapUpDeadline is set once the call has used most of its time budget:
 	// when the limit falls due. Instructions renders the time left from the
@@ -1189,8 +1189,8 @@ func (r *Runtime) mayReachAPerson() bool {
 // Like record_lead it is bookkeeping, not a step of the conversation: it
 // moves nothing and counts as no turn, and a write that fails is logged and
 // the call goes on; a do-not-call request is then tried again by the
-// application (requestDebt). On any other call the declaration means nothing, because
-// one flow serves campaign and single calls alike.
+// application (requestDebt). On any other call the declaration means nothing,
+// because one flow serves campaign and single calls alike.
 func (r *Runtime) recordDeclaredLead() {
 	lead, isCut, ok := r.engine.declaredLead()
 	if !ok {
