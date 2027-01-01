@@ -8,7 +8,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ReactElement } from 'react'
 import { I18nextProvider } from 'react-i18next'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import i18n from '@/lib/i18n'
 import { ApiError } from '@/lib/api'
@@ -36,6 +36,7 @@ function campaignFixture(over: Partial<Campaign> = {}): Campaign {
     callingWindow: { days: ['MON', 'TUE'], ranges: [{ start: '09:00', end: '18:00' }] },
     maxConcurrent: 5,
     ringTimeoutSec: 30,
+    callbackLeadIntents: ['HIGH'],
     retryPolicy: {
       maxAttempts: 3,
       maxSystemRetries: 5,
@@ -163,6 +164,66 @@ describe('the campaign form', () => {
     const patch = patchOf(campaign, sent as CampaignForm)
     expect(patch.retryPolicy?.retryOutcomes).toEqual(['NO_ANSWER', 'MACHINE_ANSWERED'])
     expect(patch.retryPolicy?.intervalSec?.MACHINE_ANSWERED).toBe(3600)
+  })
+
+  for (const [lang, high, medium, none] of [
+    ['en', 'High', 'Medium', 'Choose at least one.'],
+    ['zh', '高', '中', '请至少选择一项。'],
+  ] as const) {
+    describe(`the leads to call back, in ${lang}`, () => {
+      beforeEach(async () => void (await i18n.changeLanguage(lang)))
+      afterEach(async () => void (await i18n.changeLanguage('en')))
+
+      it('starts a new campaign on HIGH and will not send it with none chosen, settings or not', async () => {
+        const sent: CampaignForm[] = []
+        const { user } = renderWithProviders(<FormHarness onSubmit={(form) => sent.push(form)} />)
+        const save = screen.getByRole('button', { name: 'Save' })
+        expect(screen.getByRole('checkbox', { name: high })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: medium })).not.toBeChecked()
+        expect(screen.queryByText(none)).toBeNull()
+
+        await user.click(screen.getByRole('checkbox', { name: high }))
+        expect(screen.getByRole('alert')).toHaveTextContent(none)
+        await user.click(save)
+        expect(sent).toHaveLength(0)
+
+        await user.click(screen.getByRole('checkbox', { name: medium }))
+        expect(screen.queryByText(none)).toBeNull()
+        await user.click(save)
+        expect(sent.map((form) => form.callbackLeadIntents)).toEqual([['MEDIUM']])
+      })
+
+      it.each([
+        ['DRAFT', true], ['RUNNING', true], ['PAUSED', true], ['COMPLETED', false], ['CANCELLED', false],
+      ] as const)('shows what a %s campaign has, editable: %s', async (status, isEditable) => {
+        const sent: CampaignForm[] = []
+        const { user } = renderWithProviders(
+          <FormHarness campaign={campaignFixture({ status, callbackLeadIntents: ['MEDIUM'] })} onSubmit={(form) => sent.push(form)} />,
+        )
+        const box = (name: string) => screen.getByRole('checkbox', { name })
+        expect(box(high)).not.toBeChecked()
+        expect(box(medium)).toBeChecked()
+        if (!isEditable) {
+          expect(box(high)).toBeDisabled()
+          expect(box(medium)).toBeDisabled()
+          return
+        }
+        await user.click(box(medium))
+        expect(screen.getByText(none)).toBeInTheDocument()
+        await user.click(box(high))
+        await user.click(box(medium))
+        expect(screen.queryByText(none)).toBeNull()
+        await user.click(screen.getByRole('button', { name: 'Save' }))
+        expect(sent).toHaveLength(1)
+        expect(sent[0].callbackLeadIntents.toSorted()).toEqual(['HIGH', 'MEDIUM'])
+      })
+    })
+  }
+
+  it('shows the server’s refusal of the leads to call back at the field', () => {
+    const error = new ApiError(422, { code: 'VALIDATION_FAILED', message: '', params: { field: 'callbackLeadIntents', rule: 'DUPLICATE_INTENT' } })
+    renderWithProviders(<FormHarness campaign={campaignFixture()} error={error} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('A lead intent is listed twice.')
   })
 
   it('locks what the API locks while running, and says why', () => {

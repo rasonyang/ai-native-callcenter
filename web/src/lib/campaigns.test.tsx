@@ -30,6 +30,7 @@ function campaignFixture(over: Partial<Campaign> = {}): Campaign {
     callingWindow: { days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], ranges: [{ start: '09:00', end: '18:00' }] },
     maxConcurrent: 5,
     ringTimeoutSec: 30,
+    callbackLeadIntents: ['HIGH'],
     retryPolicy: {
       maxAttempts: 3,
       maxSystemRetries: 5,
@@ -209,9 +210,9 @@ describe('which fields can change in which status', () => {
     expect(CAMPAIGN_FIELDS.every((f) => isFieldEditable(undefined, f))).toBe(true)
   })
 
-  it('opens only the concurrency, the window and the retry policy while running or paused', () => {
+  it('opens only the concurrency, the window, the retry policy and the callback leads while running or paused', () => {
     for (const status of ['RUNNING', 'PAUSED'] as const) {
-      expect(editable(status)).toEqual(['callingWindow', 'maxConcurrent', 'retryPolicy'])
+      expect(editable(status)).toEqual(['callingWindow', 'maxConcurrent', 'retryPolicy', 'callbackLeadIntents'])
     }
   })
 
@@ -277,6 +278,18 @@ describe('which fields can change in which status', () => {
       expect(Object.keys(patch).toSorted()).toEqual(['callingWindow', 'retryPolicy'])
     })
 
+    it('sends changed callback leads in the contract’s order, in every status but a finished one', () => {
+      for (const status of STATUSES) {
+        const campaign = campaignFixture({ status, callbackLeadIntents: ['MEDIUM'] })
+        const patch = patchOf(campaign, { ...formFrom(campaign), callbackLeadIntents: ['MEDIUM', 'HIGH'] })
+        const isFinished = status === 'COMPLETED' || status === 'CANCELLED'
+        expect(patch).toEqual(isFinished ? {} : { callbackLeadIntents: ['HIGH', 'MEDIUM'] })
+      }
+      // Unticked and ticked again is no change.
+      const both = campaignFixture({ callbackLeadIntents: ['HIGH', 'MEDIUM'] })
+      expect(patchOf(both, { ...formFrom(both), callbackLeadIntents: ['MEDIUM', 'HIGH'] })).toEqual({})
+    })
+
     it('sends nothing for a finished campaign', () => {
       const campaign = campaignFixture({ status: 'CANCELLED' })
       expect(patchOf(campaign, { ...formFrom(campaign), name: 'x', maxConcurrent: '99' })).toEqual({})
@@ -307,6 +320,13 @@ describe('which fields can change in which status', () => {
         timeZone: 'Asia/Shanghai',
         callingWindow: { days: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'], ranges: [{ start: '09:00', end: '18:00' }] },
       })
+    })
+
+    it('carries the callback leads once they are not the default', () => {
+      const form = blankForm('UTC')
+      expect(form.callbackLeadIntents).toEqual(['HIGH'])
+      expect(createBodyOf({ ...form, callbackLeadIntents: ['MEDIUM'] }).callbackLeadIntents).toEqual(['MEDIUM'])
+      expect(createBodyOf({ ...form, callbackLeadIntents: ['MEDIUM', 'HIGH'] }).callbackLeadIntents).toEqual(['HIGH', 'MEDIUM'])
     })
 
     it('adds what the operator filled in, and the retry policy only when edited', () => {
@@ -624,7 +644,7 @@ describe('what a refusal says and where', () => {
     for (const rule of [
       'EMPTY', 'TOO_LONG', 'OUT_OF_RANGE', 'TIME_ZONE_INVALID', 'DID_NOT_FOUND', 'DID_DISABLED',
       'DID_HAS_NO_PUBLISHED_FLOW', 'QUEUE_NOT_FOUND', 'NOT_NULLABLE', 'INVALID', 'UNKNOWN_DAY',
-      'DUPLICATE_DAY', 'TOO_MANY', 'INVALID_TIME', 'OVERLAP', 'NOT_RETRYABLE', 'UNKNOWN_OUTCOME',
+      'DUPLICATE_DAY', 'UNKNOWN_INTENT', 'DUPLICATE_INTENT', 'TOO_MANY', 'INVALID_TIME', 'OVERLAP', 'NOT_RETRYABLE', 'UNKNOWN_OUTCOME',
       'NUMBER_EMPTY', 'NUMBER_INVALID', 'NOT_BELOW_ANSWER_WINDOW', 'OUTSIDE_PERMITTED_HOURS',
     ]) {
       expect(b.errors.rules[rule], rule).toBeTruthy()

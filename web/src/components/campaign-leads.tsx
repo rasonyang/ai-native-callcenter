@@ -7,7 +7,7 @@ import { Pager } from '@/components/pager'
 import { Select } from '@/components/record-dialog'
 import { CellText, DataTable, TBody, THead, TableMessage, Td, Th, Tr } from '@/components/table'
 import { Button } from '@/components/ui/button'
-import { exportLeads, leadsFileName } from '@/lib/campaign-export'
+import { exportLeads, hasCallbackColumn, leadsFileName } from '@/lib/campaign-export'
 import {
   LEAD_INTENTS, campaignApi, isPlacedCall, useCampaignContacts, type Campaign, type CampaignContact,
   type CampaignLeadIntent, type ContactQuery,
@@ -21,10 +21,11 @@ const PAGE_SIZE = 50
 /**
  * Leads: the contacts the bot rated, by intent (design 10 section 14). Each
  * row links to the contact's last call by lastCallId, when its last outcome
- * says the call took place. A HIGH lead also shows the status of the callback
- * that call filed, resolved with GET /callbacks?callId= and never by phone
- * number, which one customer's several calls and campaigns share. The status
- * is text only: working a callback is an agent's job on their own screen.
+ * says the call took place. A HIGH or MEDIUM lead also shows the status of the
+ * callback that call filed, if it filed one, whatever the campaign files for
+ * now. It is resolved with GET /callbacks?callId= and never by phone number,
+ * which one customer's several calls and campaigns share. The status is text
+ * only: working a callback is an agent's job on their own screen.
  *
  * The intent, the searched number and the page (counted from 0) are the
  * caller's, which keeps them in the address. A number narrows the intent's
@@ -129,7 +130,7 @@ export function CampaignLeads({ campaign, intent, number, page, onChange }: {
                 <CellText maxWidth="max-w-96">{row.leadNotes || '—'}</CellText>
               </Td>
               <Td className="text-xs text-muted-foreground">
-                {row.leadIntent === 'HIGH' && row.lastCallId ? <CallbackStatus callId={row.lastCallId} /> : '—'}
+                {hasCallbackColumn(row) ? <CallbackStatus callId={row.lastCallId} /> : '—'}
               </Td>
               <Td align="right" className="text-xs">
                 <LastCallLink contact={row} />
