@@ -305,7 +305,7 @@
       }
     },
     {
-      "name": "a stray record_lead in the objection phase is refused: the declared LOW stands",
+      "name": "a do-not-call request through record_lead in the objection phase replaces the declared LOW",
       "lang": "en",
       "isCampaign": true,
       "steps": [
@@ -327,11 +327,11 @@
         {
           "call": "record_lead",
           "args": {
-            "intent": "DO_NOT_CALL"
+            "intent": "DO_NOT_CALL",
+            "notes": "never call again"
           },
           "expect": {
-            "phase": "objection",
-            "isRefused": true
+            "phase": "objection"
           }
         }
       ],
@@ -342,11 +342,12 @@
         ],
         "toolsRun": [
           "agree_words",
-          "classify"
+          "classify",
+          "record_lead"
         ],
         "lead": {
-          "intent": "LOW",
-          "notes": "Objected: too dear"
+          "intent": "DO_NOT_CALL",
+          "notes": "never call again"
         }
       }
     },
@@ -550,6 +551,52 @@
           "notes": "已同意：好的"
         }
       }
+    },
+    {
+      "name": "不需要，接着要求别再打：通话已在结束，仍记录 DO_NOT_CALL，结束语不变",
+      "description": "Two responses: the first closes the call as NONE, the second is a do-not-call request the closing phase does not list the tool for (#1234).",
+      "lang": "zh",
+      "isCampaign": true,
+      "steps": [
+        {"say": "我不需要"},
+        {"call": "agree_words", "args": {"value": "我不需要"}},
+        {"call": "classify", "args": {"value": "not_interested"}, "expect": {"phase": "close_none", "announce": "明白了，谢谢您。再见。"}},
+        {"say": "别再打了"},
+        {"call": "classify", "args": {"value": "do_not_call"}, "expect": {"phase": "close_none", "announce": "明白了，谢谢您。再见。"}}
+      ],
+      "expect": {
+        "path": ["pitch", "close_none"],
+        "toolsRun": ["agree_words", "classify", "classify"],
+        "ending": "none",
+        "lead": {"intent": "DO_NOT_CALL", "notes": "要求不再来电：我不需要"}
+      }
+    },
+    {
+      "name": "not interested, then do not call, in one response: DO_NOT_CALL, and the first closing line",
+      "lang": "en",
+      "isCampaign": true,
+      "steps": [
+        {"batch": [
+          {"call": "agree_words", "args": {"value": "No. And don't call again."}},
+          {"call": "classify", "args": {"value": "not_interested"}},
+          {"call": "classify", "args": {"value": "do_not_call"}}
+        ], "expect": {"phase": "close_none", "announce": "Understood, thank you. Goodbye."}}
+      ],
+      "expect": {
+        "path": ["pitch", "close_none"],
+        "toolsRun": ["agree_words", "classify", "classify"],
+        "lead": {"intent": "DO_NOT_CALL", "notes": "Asked not to be called: No. And don't call again."}
+      }
+    },
+    {
+      "name": "interested while the call is closing is refused, and the NONE stands",
+      "lang": "en",
+      "isCampaign": true,
+      "steps": [
+        {"call": "classify", "args": {"value": "not_interested"}, "expect": {"phase": "close_none"}},
+        {"call": "classify", "args": {"value": "interested"}, "expect": {"phase": "close_none", "isRefused": true}}
+      ],
+      "expect": {"path": ["pitch", "close_none"], "toolsRun": ["classify"], "lead": {"intent": "NONE"}}
     }
   ]
 }

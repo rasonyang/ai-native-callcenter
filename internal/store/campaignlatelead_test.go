@@ -113,6 +113,55 @@ func TestALeadAfterAnEarlyFinishIsAppliedOnceByTheRealCDR(t *testing.T) {
 	}
 }
 
+// A refusal closes the call as NONE, or a HIGH as agreed, and a do-not-call
+// request follows while it is closing (#1234): the call ends as the request
+// says, once, also when its CDR is revised.
+func TestADoNotCallRequestReplacesTheLeadTheCallClosedWith(t *testing.T) {
+	ctx := context.Background()
+	e := openAttempts(t)
+	start := ny(t, "2026-06-01 10:00")
+	c, contacts := e.campaign(t, "Asked while closing", "9", 2, nil)
+
+	for i, closedAs := range []campaign.LeadIntent{campaign.LeadNone, campaign.LeadHigh} {
+		t.Run(string(closedAs), func(t *testing.T) {
+			contact := contacts[i]
+			a := e.begin(t, contact, start)
+			for _, lead := range []struct {
+				intent campaign.LeadIntent
+				notes  string
+			}{{closedAs, "closed"}, {campaign.LeadDoNotCall, "never call again"}} {
+				if ok, err := e.attempts.SetLead(ctx, a.CallID, lead.intent, lead.notes); err != nil || !ok {
+					t.Fatalf("SetLead %s = %v, %v", lead.intent, ok, err)
+				}
+			}
+			if listed := e.dncOf(t, contact.Number); len(listed) != 0 {
+				t.Fatalf("on the list before the call ended: %+v", listed)
+			}
+			for round, end := range []time.Time{start.Add(time.Minute), start.Add(2 * time.Minute)} {
+				if err := e.ledger.InsertCDR(ctx, cdrOf(a.CallID, "NORMAL_CLEARING", CDRStatusAnswered, true, start, end)); err != nil {
+					t.Fatal(err)
+				}
+				got, err := e.attempts.Get(ctx, a.CallID)
+				if err != nil || got.LeadIntent != campaign.LeadDoNotCall || got.LeadNotes != "never call again" {
+					t.Errorf("round %d: attempt = %+v, %v", round, got, err)
+				}
+				if ct := e.contact(t, c, contact.ID); ct.Status != campaign.ContactDoNotCall ||
+					ct.LeadIntent != campaign.LeadDoNotCall || ct.NextAttemptAt != nil {
+					t.Errorf("round %d: contact = %+v, want DNC", round, ct)
+				}
+				listed := e.dncOf(t, contact.Number)
+				if len(listed) != 1 || listed[0].Source != DNCSourceConversation ||
+					listed[0].CallID == nil || *listed[0].CallID != a.CallID {
+					t.Errorf("round %d: do-not-call list = %+v, want the number once", round, listed)
+				}
+				if n := e.callbacksOf(t, a.CallID); n != 0 {
+					t.Errorf("round %d: %d callbacks, want none", round, n)
+				}
+			}
+		})
+	}
+}
+
 func TestALeadAfterTheRealCDRIsRefused(t *testing.T) {
 	ctx := context.Background()
 	e := openAttempts(t)
