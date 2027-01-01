@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
+	"github.com/rasonyang/ai-native-callcenter/internal/campaign"
 	"github.com/rasonyang/ai-native-callcenter/internal/store"
 )
 
@@ -273,6 +274,44 @@ func TestAnUnknownFilterKeyIsRefusedWhenTheSubscriptionIsWritten(t *testing.T) {
 			t.Fatalf("status = %d, want 400: %s", w.Code, w.Body)
 		}
 	})
+}
+
+// A lead filter is stored and served back as written; a value the contract's
+// enum does not list could never match, so it is refused like an unknown key.
+func TestALeadFilterIsKeptAndAnUnknownLeadIsRefused(t *testing.T) {
+	t.Parallel()
+	write := func(filter string) (*stubWebhooks, *httptest.ResponseRecorder) {
+		svc := &stubWebhooks{}
+		w := httptest.NewRecorder()
+		(&Server{webhooks: svc}).CreateWebhookSubscription(w,
+			post(`{"name":"x","url":"https://example.com/h","filter":`+filter+`}`))
+		return svc, w
+	}
+
+	svc, w := write(`{"leadIntent":["HIGH","MEDIUM"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", w.Code, w.Body)
+	}
+	if got := svc.written.Filter.LeadIntent; !slices.Equal(got, []campaign.LeadIntent{campaign.LeadHigh, campaign.LeadMedium}) {
+		t.Errorf("stored leadIntent = %v", got)
+	}
+	if got := apiFilter(svc.written.Filter).LeadIntent; got == nil ||
+		!slices.Equal(*got, []api.CampaignLeadIntent{api.CampaignLeadIntentHIGH, api.CampaignLeadIntentMEDIUM}) {
+		t.Errorf("served leadIntent = %v", got)
+	}
+
+	svc, w = write(`{"leadIntent":[]}`)
+	if w.Code != http.StatusCreated || len(svc.written.Filter.LeadIntent) != 0 {
+		t.Errorf("an empty list: status %d, stored %v; want 201 and no constraint", w.Code, svc.written.Filter.LeadIntent)
+	}
+
+	svc, w = write(`{"leadIntent":["HIGH","HOT"]}`)
+	if w.Code != http.StatusUnprocessableEntity || svc.calls != 0 {
+		t.Fatalf("status = %d with %d writes, want 422 and none: %s", w.Code, svc.calls, w.Body)
+	}
+	if field, key := errorParamOf(t, w, "field"), errorParamOf(t, w, "key"); field != "filter" || key != "leadIntent" {
+		t.Errorf("details = field %q key %q, want field \"filter\" key \"leadIntent\"", field, key)
+	}
 }
 
 // The contract says a subscription url is an absolute http or https URL with a

@@ -74,6 +74,30 @@ func (q *Queries) DeleteWebhookSubscription(ctx context.Context, subscriptionID 
 	return result.RowsAffected(), nil
 }
 
+const dropUnsentWebhookDelivery = `-- name: DropUnsentWebhookDelivery :execrows
+DELETE FROM webhook_deliveries
+WHERE subscription_id = $1 AND call_id = $2 AND revision = 1
+  AND status = 'PENDING' AND attempt_count = 0
+`
+
+type DropUnsentWebhookDeliveryParams struct {
+	SubscriptionID uuid.UUID `json:"subscriptionId"`
+	CallID         uuid.UUID `json:"callId"`
+}
+
+// DropUnsentWebhookDelivery removes a call's first delivery while nobody has
+// been sent it, for a subscription whose leadIntent filter does not list the
+// lead the call ended up with. Only revision 1 qualifies: a later one corrects
+// what the receiver was already sent. attempt_count = 0 excludes a claimed row
+// the same way ReplacePendingWebhookDelivery does.
+func (q *Queries) DropUnsentWebhookDelivery(ctx context.Context, arg DropUnsentWebhookDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, dropUnsentWebhookDelivery, arg.SubscriptionID, arg.CallID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const enabledWebhookSubscriptions = `-- name: EnabledWebhookSubscriptions :many
 SELECT s.subscription_id, s.filter,
        EXISTS (SELECT 1 FROM webhook_deliveries d

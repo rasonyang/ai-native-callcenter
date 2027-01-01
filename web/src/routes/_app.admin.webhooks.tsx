@@ -264,6 +264,7 @@ function describeFilter(filter: WebhookFilter, everyCall: string): string {
   add('status', filter.status)
   add('queueId', filter.queueId?.map(shortId))
   add('isContained', filter.isContained)
+  add('leadIntent', filter.leadIntent)
   return parts.length > 0 ? parts.join(' · ') : everyCall
 }
 

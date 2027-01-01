@@ -1427,7 +1427,8 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
   (`isJudgedCall`). The call's webhook deliveries are queued in the same transaction, held
   35 s, with a payload that already says `leadVerdict: NOT_JUDGED` and the declared lead: if
   nothing ever acts, the delivery goes out by itself at the bound and is correct as it stands.
-  A fuller CDR while the judgement is owed keeps the hold. Every other call (one the rule does
+  A fuller CDR while the judgement is owed keeps the hold. A subscription whose filter names
+  `leadIntent` is decided by the lead the verdict leaves (09 §2.1). Every other call (one the rule does
   not cover, unanswered, handed to an agent, not a campaign's) is untouched and delivered at once, with no text-model request.
 - **The callback waits.** While the attempt is `PENDING`, `leadSideEffects` files no callback;
   the verdict files it when the lead it leaves is in the campaign's `callback_lead_intents`,

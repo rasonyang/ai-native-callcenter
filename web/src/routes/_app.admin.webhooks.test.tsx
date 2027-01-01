@@ -45,6 +45,13 @@ afterEach(async () => {
   })
 })
 
+describe('webhooks filter', () => {
+  it('names the leads a subscription is narrowed to', async () => {
+    renderWebhooks([subscription(1, { name: 'Sales alerts', filter: { leadIntent: ['HIGH', 'MEDIUM'] } })])
+    expect(within(await rowOf('Sales alerts')).getByText('leadIntent=HIGH,MEDIUM')).toBeTruthy()
+  })
+})
+
 describe('webhooks delivery health', () => {
   for (const lang of ['en', 'zh'] as const) {
     it(`shows failures and the last delivered time on a failing row and nothing on a healthy one (${lang})`, async () => {
