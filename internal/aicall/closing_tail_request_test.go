@@ -57,11 +57,17 @@ func tailFlow(t *testing.T, isDeclared bool) string {
 // of line frames generated and left frames of it still to play.
 func closingTailOn(t *testing.T, opts leadRigOptions, line, left int) *tailCall {
 	t.Helper()
+	return closingTailAfter(t, opts, "I don't need it.", line, left)
+}
+
+// closingTailAfter is closingTailOn for a call that words have closed.
+func closingTailAfter(t *testing.T, opts leadRigOptions, words string, line, left int) *tailCall {
+	t.Helper()
 	opts.lang = "en"
 	if opts.flow == "" {
 		opts.flow = tailFlow(t, true)
 	}
-	r, cut := closedRig(t, opts, "I don't need it.", "decline", cutLine)
+	r, cut := closedRig(t, opts, words, "decline", cutLine)
 	c := &tailCall{leadRig: r, cut: cut, frameBytes: qwenFrameBytes}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -266,6 +272,31 @@ func TestACustomerWhoSpeaksOverTheLastOfTheLineIsHeardOut(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// Whatever lead the closing phase has declared, the request replaces it, and a
+// goodbye leaves it as it was.
+func TestTheRequestReplacesAnyLeadOfTheClosingPhase(t *testing.T) {
+	for lead, words := range map[string]string{"LOW": "Maybe next year.", "HIGH": "Yes, please send me the offer."} {
+		spec := strings.Replace(tailFlow(t, true), `{"intent": "NONE"}`, `{"intent": "`+lead+`"}`, 1)
+		for name, route := range closingRequestRoutes {
+			t.Run(lead+"/a request through "+name, func(t *testing.T) {
+				c := closingTailAfter(t, leadRigOptions{flow: spec}, words, 125, 25)
+				c.cutsIn(t)
+				c.asksNotToBeCalled(t, route[0], route[1])
+				c.answersTheRequest(t)
+				c.assertEnded(t, answerFrames, lead, "DO_NOT_CALL")
+			})
+		}
+		t.Run(lead+"/a goodbye", func(t *testing.T) {
+			c := closingTailAfter(t, leadRigOptions{flow: spec}, words, 125, 25)
+			c.cutsIn(t)
+			c.says("u2", "Okay, bye.")
+			c.started()
+			c.ended()
+			c.assertEnded(t, 0, lead)
+		})
 	}
 }
 
