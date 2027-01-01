@@ -827,6 +827,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 		// call an agent's phone placed, and a call handed to a phone nobody is
 		// signed in at as one that never left the building (#284).
 		p.ExtensionNumber = managedExtensionOf(ev)
+		p.PlacingExtension = ev.Raw.Variable("aicc_placing_extension")
 		if isAgentLeg {
 			p.AgentID = &agentID
 			if p.ExtensionNumber == "" {

@@ -30,7 +30,13 @@ local function run(vars)
   _G.session = {
     getVariable = function(_, name) if set[name] ~= nil then return set[name] end return vars[name] end,
     setVariable = function(_, name, value) set[name] = value end,
-    execute = function(_, app, data) executed[#executed + 1] = app .. " " .. tostring(data) end,
+    execute = function(_, app, data)
+      executed[#executed + 1] = app .. " " .. tostring(data)
+      if app == "export" then
+        local name, value = tostring(data):match("^([^=]+)=(.*)$")
+        if name ~= nil then set[name] = value end
+      end
+    end,
   }
   assert(loadfile(script))()
   return set, table.concat(executed, "\n")
@@ -40,7 +46,7 @@ local set, executed = run({ aicc_call_type = "INTERNAL", direction = "outbound" 
 check("an already stamped type is preserved", set.aicc_call_type_before, "INTERNAL")
 check("the preserved type is exported to the leg raised", executed, "export aicc_call_type_before=INTERNAL")
 
-set = run({ aicc_call_type_before = "INBOUND", aicc_call_type = "INTERNAL", direction = "outbound" })
+set, executed = run({ aicc_call_type_before = "INBOUND", aicc_call_type = "INTERNAL", direction = "outbound" })
 check("a preserved type is kept through a later transfer", set.aicc_call_type_before, "INBOUND")
 check("the preserved type is exported again", executed,
   "export aicc_call_type_before=INBOUND")

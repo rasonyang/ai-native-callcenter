@@ -485,6 +485,9 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 			// agent and the DID is what they dialled (#80, #1217).
 			cdr.FromNumber = cdr.DID
 			if cdr.FromNumber == "" {
+				cdr.FromNumber = originator.PlacingExtension
+			}
+			if cdr.FromNumber == "" {
 				cdr.FromNumber = originator.OtherNumber
 			}
 			cdr.ToNumber = originator.Number

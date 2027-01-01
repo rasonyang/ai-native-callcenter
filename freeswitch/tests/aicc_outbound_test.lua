@@ -93,6 +93,15 @@ check("a trunk leg is given the current destination, not an old stamp",
   table.concat(executed, "\n"), "export nolocal:aicc_destination=13900139000")
 check("an existing aicc_destination on the placing leg is left alone", set.aicc_destination, nil)
 
+-- The trunk leg carries the placing phone's extension under its own name so
+-- the CDR can name the agent's phone after the placing leg is gone (#1217).
+set, _, executed = run({ trunk_clid = "95001", destination_number = "13900139000",
+  aicc_extension = "1010" })
+check("the placing extension goes to the trunk leg",
+  table.concat(executed, "\n"),
+  "export nolocal:aicc_destination=13900139000\nexport nolocal:aicc_placing_extension=1010")
+check("the placing leg gets no aicc_placing_extension of its own", set.aicc_placing_extension, nil)
+
 local logs
 set, logs = run({ aicc_call_id = "known", export_vars = "aicc_call_id" })
 check("empty DID sets no aicc_did", set.aicc_did, nil)
