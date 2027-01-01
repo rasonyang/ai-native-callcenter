@@ -94,8 +94,11 @@ func NewWaitingLine() *WaitingLine {
 // clock and in the whole seconds of the listing, keeps the first reading
 // (sameJoin). The leaving time is in whole seconds too, so one in the second of the
 // resume is moved up to it: nobody leaves before they are back. Any other event is
-// returned as it is.
-func (w *WaitingLine) placeResumed(ev SwitchEvent) SwitchEvent {
+// returned as it is. known is the passages of the event's stay as the call knows
+// them: an end in the second of a resume belongs to the resumed passage when the
+// one directly before it is over already, or the end's joined time is the resume's
+// (isSinceResume).
+func (w *WaitingLine) placeResumed(ev SwitchEvent, known []stayPassage) SwitchEvent {
 	if ev.QueueStayID == "" {
 		return ev
 	}
@@ -115,7 +118,7 @@ func (w *WaitingLine) placeResumed(ev SwitchEvent) SwitchEvent {
 			i = slices.IndexFunc(resumes, ev.JoinedAt.Equal)
 		}
 	} else {
-		for i >= 0 && !ev.isSinceResume(resumes[i]) {
+		for i >= 0 && !ev.isSinceResume(resumes[i], known) {
 			i--
 		}
 	}
@@ -138,19 +141,40 @@ func (w *WaitingLine) placeResumed(ev SwitchEvent) SwitchEvent {
 	return ev
 }
 
+// stayPassage is one passage of a queue stay, as a call knows it.
+type stayPassage struct {
+	JoinedAt time.Time
+	IsOver   bool
+}
+
 // isSinceResume reports whether a queue event happened after the member's resume
 // at at. An end has only whole seconds, so one in the second of the resume may be
-// of the passage before it. Only a wait that was given up can be resumed, and the
-// end of such a wait has the time its own passage began, which tells.
-func (ev SwitchEvent) isSinceResume(at time.Time) bool {
+// of the passage before it. When the call knows that passage (known), the end is of
+// the resumed one when it is over already, or when the end has the joined time of
+// the resume and not of that passage (whose own end was never heard). Otherwise
+// only a wait that was given up can be resumed, and the end of such a wait has the
+// time its own passage began, which tells. An end in an earlier second is never of
+// the resumed passage.
+func (ev SwitchEvent) isSinceResume(at time.Time, known []stayPassage) bool {
+	left := ev.leftAt()
 	if ev.Kind != KindQueueMemberLeft {
 		return !ev.OccurredAt.Before(at)
 	}
-	left := ev.leftAt()
-	if ev.Cause == "Cancel" && !ev.JoinedAt.IsZero() && left.Unix() <= at.Unix() {
-		return sameJoin(ev.JoinedAt, at)
+	if left.Unix() != at.Unix() || ev.Cause != "Cancel" || ev.JoinedAt.IsZero() {
+		return left.Unix() >= at.Unix()
 	}
-	return left.Unix() >= at.Unix()
+	var before *stayPassage
+	for i, p := range known {
+		if p.JoinedAt.Unix() < at.Unix() && (before == nil || p.JoinedAt.After(before.JoinedAt)) {
+			before = &known[i]
+		}
+	}
+	if before != nil {
+		// The end of a wait that was never heard over can only be the resumed one's,
+		// when its joined time is that of the resume and not of the passage before.
+		return before.IsOver || sameJoin(ev.JoinedAt, at) && !sameJoin(ev.JoinedAt, before.JoinedAt)
+	}
+	return sameJoin(ev.JoinedAt, at)
 }
 
 // isAfterStart reports whether a queue event without the time of a resume happened
@@ -475,7 +499,7 @@ func (c *Coordinator) ReconcileWaiting(ctx context.Context) {
 				ANI:             member.Number,
 				JoinedAt:        member.JoinedAt,
 				OccurredAt:      time.Now().UTC(),
-			})
+			}, nil)
 			if joined.IsResumed {
 				c.moveBridgeToResume(joined)
 			}

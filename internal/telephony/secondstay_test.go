@@ -574,6 +574,55 @@ func TestEventsAroundAResumeAreOnTheStayTheyHappenedIn(t *testing.T) {
 			r.end(61, r.trunk, normal, normal)
 		}, []string{timedOut, "support join 60 bridge - left 60 cause Cancel/BREAK_OUT wait 0"},
 			[]string{"ABANDONED 0", "ABANDONED 30000"}},
+		{"the first wait given up within a second of its join", func(r *requeued) {
+			read(r, 11)
+			r.left(10, 10, "s1", "support", "Cancel", "TIMEOUT")
+			r.wantWaitingSince("after the late timeout", 11)
+			r.resume(11, "s1", "support")
+			answered(r, 70)
+		}, []string{"support join 10 bridge - left 10 cause Cancel/TIMEOUT wait 0",
+			"support join 11 bridge 70 left 250 cause Terminated/ wait 59"},
+			[]string{"ABANDONED 0", "BRIDGED 59000", "LEFT 239000"}},
+		{"the resumed stay over in the second of the resume, joined at 57", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.left(60, 57, "s1", "support", "Cancel", "BREAK_OUT")
+			r.wantNobodyWaiting("after the end")
+			r.end(90, r.trunk, normal, normal)
+		}, []string{timedOut, "support join 60 bridge - left 60 cause Cancel/BREAK_OUT wait 0"},
+			[]string{"ABANDONED 0", "ABANDONED 30000"}},
+		{"the resumed stay over in the second of the resume, joined at 58", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.left(60, 58, "s1", "support", "Cancel", "BREAK_OUT")
+			r.wantNobodyWaiting("after the end")
+			r.end(90, r.trunk, normal, normal)
+		}, []string{timedOut, "support join 60 bridge - left 60 cause Cancel/BREAK_OUT wait 0"},
+			[]string{"ABANDONED 0", "ABANDONED 30000"}},
+		{"the resumed stay over in the second of the resume, joined at 59", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.left(60, 59, "s1", "support", "Cancel", "BREAK_OUT")
+			r.wantNobodyWaiting("after the end")
+			r.end(90, r.trunk, normal, normal)
+		}, []string{timedOut, "support join 60 bridge - left 60 cause Cancel/BREAK_OUT wait 0"},
+			[]string{"ABANDONED 0", "ABANDONED 30000"}},
+		{"the resumed stay over in the second of the resume, joined at 60", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			r.left(60, 60, "s1", "support", "Cancel", "BREAK_OUT")
+			r.wantNobodyWaiting("after the end")
+			r.end(90, r.trunk, normal, normal)
+		}, []string{timedOut, "support join 60 bridge - left 60 cause Cancel/BREAK_OUT wait 0"},
+			[]string{"ABANDONED 0", "ABANDONED 30000"}},
+		{"the first end never heard, the resumed stay over in the second of the resume", func(r *requeued) {
+			r.resume(60, "s1", "support")
+			r.left(60, 60, "s1", "support", "Cancel", "BREAK_OUT")
+			r.wantNobodyWaiting("after the end")
+			r.end(90, r.trunk, normal, normal)
+		}, []string{"support join 10 bridge - left - cause / wait 0",
+			"support join 60 bridge - left 60 cause Cancel/BREAK_OUT wait 0"},
+			[]string{"ABANDONED 0"}},
 		{"resumed twice, the end of the second passage late", func(r *requeued) {
 			r.timeOut()
 			r.resume(60, "s1", "support")
@@ -632,6 +681,26 @@ func TestEventsAroundAResumeAreOnTheStayTheyHappenedIn(t *testing.T) {
 		}, []string{timedOut, "support join 60 bridge - left 90 cause Cancel/TIMEOUT wait 29",
 			"support join 120 bridge 130 left 250 cause Terminated/ wait 10"},
 			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 120000", "LEFT 130000"}},
+		{"resumed twice, the second passage ends in the second of the second resume", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			read(r, 120)
+			r.left(120, 60, "s1", "support", "Cancel", "TIMEOUT")
+			r.wantWaitingSince("after the late timeout", 120)
+			r.resume(120, "s1", "support")
+			answered(r, 130)
+		}, []string{timedOut, "support join 60 bridge - left 120 cause Cancel/TIMEOUT wait 59",
+			"support join 120 bridge 130 left 250 cause Terminated/ wait 10"},
+			[]string{"ABANDONED 30000", "ABANDONED 59951", "BRIDGED 10000", "LEFT 130000"}},
+		{"the first join one second before the resume, its end in the second of the resume", func(r *requeued) {
+			read(r, 11)
+			r.left(11, 10, "s1", "support", "Cancel", "TIMEOUT")
+			r.wantWaitingSince("after the late timeout", 11)
+			r.resume(11, "s1", "support")
+			answered(r, 70)
+		}, []string{"support join 10 bridge - left 11 cause Cancel/TIMEOUT wait 1",
+			"support join 11 bridge 70 left 250 cause Terminated/ wait 59"},
+			[]string{"ABANDONED 1000", "BRIDGED 59000", "LEFT 239000"}},
 		// The end of the second passage has taken the time of its resume with it, and
 		// no member list tells of another.
 		{"resumed and timed out again, the bridge after it", func(r *requeued) {

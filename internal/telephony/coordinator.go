@@ -328,7 +328,27 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 		}
 		return
 	}
-	ev = c.waiting.placeResumed(ev)
+	var known []stayPassage
+	if ev.Kind == KindQueueMemberLeft && ev.Cause == "Cancel" && ev.QueueStayID != "" {
+		// A call that is ending may run the question after this returns, so it
+		// answers through a channel rather than a variable.
+		ended := make(chan []stayPassage, 1)
+		c.isTrueOf(ev.MemberChannelID, func(call *Call) bool {
+			var passages []stayPassage
+			for _, s := range call.QueueStays {
+				if s.StayID == ev.QueueStayID {
+					passages = append(passages, stayPassage{JoinedAt: s.JoinedAt, IsOver: !s.LeftAt.IsZero()})
+				}
+			}
+			ended <- passages
+			return false
+		})
+		select {
+		case known = <-ended:
+		default:
+		}
+	}
+	ev = c.waiting.placeResumed(ev, known)
 	// The queue announces a bridge just before the switch makes it, and one that
 	// was found by a reading carries the bridge's own time (replayBridge). A stay
 	// bridged at or after the announcement has had it.
