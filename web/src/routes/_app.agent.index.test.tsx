@@ -25,6 +25,7 @@ import {
   AGENT_ID,
   type Backend,
 } from '@/test/harness'
+import { renderApp } from '@/test/app'
 import {
   notAllowed,
   pendingWrite,
@@ -192,6 +193,312 @@ const answers = (api: Backend) =>
   api.commands.filter((r) => r.path.endsWith('/answer')).map((r) => r.path)
 
 const answerButton = () => screen.getByRole('button', { name: /accept|answering/i })
+
+/** What the server answers a control the switch did not carry out. */
+const REFUSALS = [
+  [500, 'INTERNAL', 'Something went wrong.'],
+  [503, 'SWITCH_DOWN', 'The telephony switch is unreachable.'],
+  [409, 'CONFLICT', 'That change conflicts with the current state.'],
+] as const
+
+/** Refuses one control of every call and lets everything else through. */
+const refusing = (action: string, status = 503, code = 'SWITCH_DOWN'): Backend['handle'] =>
+  (r) => (r.method === 'POST' && r.path.endsWith(`/${action}`) ? refusal(status, code) : undefined)
+
+/** The call after this one: another caller, on a leg of its own. */
+const NEXT_CALLER = '+861083550999'
+function nextCall() {
+  const call = callFixture('TALKING')
+  call.callId = NEXT_CALL_ID
+  call.parties[0].number = NEXT_CALLER
+  call.parties[1].otherNumber = NEXT_CALLER
+  call.parties[1].partyId = 'leg-next'
+  return call
+}
+
+/** What the server answers a transfer it did not carry out. */
+const TRANSFER_REFUSALS = [
+  [409, 'TRANSFER_IN_PROGRESS', 'A transfer of this caller is already on its way. Wait for it to complete.'],
+  [500, 'INTERNAL', 'Something went wrong.'],
+  [503, 'SWITCH_DOWN', 'The telephony switch is unreachable.'],
+] as const
+
+/** An answer has no 409. */
+const ANSWER_REFUSALS = [
+  [500, 'INTERNAL', 'Something went wrong.'],
+  [503, 'SWITCH_DOWN', 'The telephony switch is unreachable.'],
+] as const
+
+/** Opens the transfer control found in `scope`, types a destination and submits. */
+async function transferTo(
+  user: ReturnType<typeof renderPage>['user'],
+  destination: string,
+  scope: HTMLElement = document.body,
+) {
+  await user.click(await within(scope).findByRole('button', { name: /^transfer$/i }))
+  const form = await screen.findByRole('dialog')
+  await user.type(within(form).getByLabelText(/extension/i), destination)
+  await user.click(within(form).getByRole('button', { name: /^transfer$/i }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+}
+
+// A refusal the page kept to itself read as a dead button (#1201).
+describe('a refused call control', () => {
+  const CONTROLS = [
+    ['mute', callFixture('TALKING'), /^mute$/i, /^unmute$/i],
+    ['unmute', mutedCall(), /^unmute$/i, /^mute$/i],
+    ['hold', callFixture('TALKING'), /^hold$/i, /^resume$/i],
+    ['retrieve', callFixture('HELD'), /^resume$/i, /^hold$/i],
+    ['hangup', callFixture('TALKING'), /^hang up$/i, undefined],
+  ] as const
+
+  const cases = CONTROLS.flatMap(([action, call, button, opposite]) =>
+    REFUSALS.map(([status, code, text]) => ({ action, call, button, opposite, status, code, text })),
+  )
+
+  it.each(cases)(
+    '$action answered $status $code says so until the next press succeeds',
+    async ({ action, call, button, opposite, status, code, text }) => {
+      const { api, user, refetch } = await renderCockpit({
+        calls: [call],
+        handle: refusing(action, status, code),
+      })
+      await user.click(await screen.findByRole('button', { name: button }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(text)
+
+      // The switch still reports what it did before, and so does the button.
+      await refetch()
+      expect(screen.getByRole('alert')).toHaveTextContent(text)
+      expect(screen.getByRole('button', { name: button })).toBeEnabled()
+      if (opposite) expect(screen.queryByRole('button', { name: opposite })).toBeNull()
+
+      api.handle = undefined
+      await user.click(screen.getByRole('button', { name: button }))
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      expect(api.commands.filter((r) => r.path === `/calls/${CALL_ID}/${action}`)).toHaveLength(2)
+    },
+  )
+
+  it('is forgotten once another control succeeds', async () => {
+    const { api, user } = await renderCockpit({
+      calls: [callFixture('TALKING')],
+      handle: refusing('mute'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^mute$/i }))
+    await screen.findByRole('alert')
+    await user.click(screen.getByRole('button', { name: /^hold$/i }))
+    await waitFor(() =>
+      expect(api.commands).toContainEqual(expect.objectContaining({ path: `/calls/${CALL_ID}/hold` })),
+    )
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it.each(CONTROLS)('%s does not carry over to the next call', async (action, call, button) => {
+    const { api, user, refetch } = await renderCockpit({ calls: [call], handle: refusing(action) })
+    await user.click(await screen.findByRole('button', { name: button }))
+    await screen.findByRole('alert')
+    api.calls = [nextCall()]
+    await refetch()
+    expect((await screen.findAllByText(NEXT_CALLER)).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('does not carry over when the same call is offered again', async () => {
+    const { api, user, refetch } = await renderCockpit({
+      calls: [offer(CALL_ID, 'leg-1')],
+      handle: refusing('hangup'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^decline$/i }))
+    await screen.findByRole('alert')
+    api.calls = [offer(CALL_ID, 'leg-2')]
+    await refetch()
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it('is not shown on the next call when its answer comes late', async () => {
+    let answerMute!: (response: Response) => void
+    const { api, user, refetch } = await renderCockpit({
+      calls: [callFixture('TALKING')],
+      handle: (r) =>
+        r.path === `/calls/${CALL_ID}/mute`
+          ? new Promise<Response>((resolve) => { answerMute = resolve })
+          : refusing('hold', 409, 'CONFLICT')!(r),
+    })
+    await user.click(await screen.findByRole('button', { name: /^mute$/i }))
+    await waitFor(() => expect(answerMute).toBeDefined())
+    api.calls = [nextCall()]
+    await refetch()
+    await screen.findAllByText(NEXT_CALLER)
+    const reads = api.requests.length
+    answerMute(refusal(503, 'SWITCH_DOWN'))
+    // The late answer has been taken once the calls are read again after it.
+    await waitFor(() => expect(api.requests.length).toBeGreaterThan(reads))
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // A refusal of the next call's own control is still said.
+    await user.click(screen.getByRole('button', { name: /^hold$/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/conflicts with the current state/i)
+  })
+
+  it('is said where the button was pressed, and cleared by a press that succeeds on the other', async () => {
+    const { api, user } = await renderCockpit(
+      { calls: [callFixture('TALKING')], handle: refusing('mute') },
+      function Shell() {
+        return (
+          <>
+            <SoftphoneBar />
+            <Cockpit />
+          </>
+        )
+      },
+    )
+    const grid = await screen.findByRole('group', { name: /call controls/i })
+    const bar = document.querySelector<HTMLElement>('[data-softphone-bar]')!
+    await user.click(within(bar).getByRole('button', { name: /^mute$/i }))
+    await waitFor(() => expect(within(bar).getByRole('alert')).toBeInTheDocument())
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+
+    await user.click(within(grid).getByRole('button', { name: /^mute$/i }))
+    await waitFor(() => expect(within(bar).queryByRole('alert')).toBeNull())
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+
+    api.handle = undefined
+    await user.click(within(bar).getByRole('button', { name: /^mute$/i }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it.each(TRANSFER_REFUSALS)(
+    'transfer answered %s %s says so until the next press succeeds',
+    async (status, code, text) => {
+      const { api, user, refetch } = await renderCockpit({
+        calls: [callFixture('TALKING')],
+        handle: refusing('transfer', status, code),
+      })
+      await transferTo(user, '3001')
+      expect(await screen.findByRole('alert')).toHaveTextContent(text)
+      await refetch()
+      expect(screen.getByRole('alert')).toHaveTextContent(text)
+
+      api.handle = undefined
+      await transferTo(user, '3002')
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      expect(
+        api.commands.filter((r) => r.path === `/calls/${CALL_ID}/transfer`).map((r) => r.body),
+      ).toEqual([{ destination: '3001' }, { destination: '3002' }])
+    },
+  )
+
+  it('transfer does not carry over to the next call', async () => {
+    const { api, user, refetch } = await renderCockpit({
+      calls: [callFixture('TALKING')],
+      handle: refusing('transfer'),
+    })
+    await transferTo(user, '3001')
+    await screen.findByRole('alert')
+    api.calls = [nextCall()]
+    await refetch()
+    expect((await screen.findAllByText(NEXT_CALLER)).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each(ANSWER_REFUSALS)(
+    'answer answered %s %s says so until the next press succeeds',
+    async (status, code, text) => {
+      const { api, user, refetch } = await renderCockpit({
+        calls: [offer(CALL_ID, 'leg-1')],
+        handle: refusing('answer', status, code),
+      })
+      await user.click(await screen.findByRole('button', { name: /^accept$/i }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(text)
+      await refetch()
+      expect(screen.getByRole('alert')).toHaveTextContent(text)
+      expect(answerButton()).toBeEnabled()
+
+      api.handle = undefined
+      await user.click(answerButton())
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      await waitFor(() => expect(answers(api)).toHaveLength(2))
+    },
+  )
+
+  it.each([
+    ['the next call', NEXT_CALL_ID],
+    ['the same call offered again', CALL_ID],
+  ])('answer does not carry over to %s', async (_case, callId) => {
+    const { api, user, refetch } = await renderCockpit({
+      calls: [offer(CALL_ID, 'leg-1')],
+      handle: refusing('answer'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^accept$/i }))
+    await screen.findByRole('alert')
+    api.calls = [offer(callId, 'leg-2')]
+    await refetch()
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(answerButton()).toBeEnabled()
+  })
+
+  it('is said on the card when the agent comes back to it', async () => {
+    let answerMute: ((response: Response) => void) | undefined
+    const { backend: api, user } = renderApp(
+      '/agent',
+      {
+        calls: [callFixture('TALKING')],
+        handle: (r) =>
+          r.path === `/calls/${CALL_ID}/mute`
+            ? new Promise<Response>((resolve) => { answerMute = resolve })
+            : undefined,
+      },
+      { role: 'AGENT' },
+    )
+    const card = () => screen.findByRole('group', { name: /call controls/i })
+    await user.click(within(await card()).getByRole('button', { name: /^mute$/i }))
+    await waitFor(() => expect(answerMute).toBeDefined())
+
+    await user.click(screen.getByRole('link', { name: 'Contacts' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: /call controls/i })).toBeNull())
+    const callReads = () => api.requests.filter((r) => r.method === 'GET' && r.path === '/calls/mine').length
+    const reads = callReads()
+    answerMute!(refusal(503, 'SWITCH_DOWN'))
+    // The answer has been taken once the calls are read again after it.
+    await waitFor(() => expect(callReads()).toBeGreaterThan(reads))
+    // The bar was not pressed.
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await user.click(screen.getByRole('link', { name: 'Dashboard' }))
+    await card()
+    expect(screen.getByRole('alert')).toHaveTextContent('The telephony switch is unreachable.')
+    const bar = document.querySelector<HTMLElement>('[data-softphone-bar]')!
+    expect(within(bar).queryByRole('alert')).toBeNull()
+  })
+
+  it('says a refused transfer on the bar or on the card, whichever sent it', async () => {
+    const { user } = await renderCockpit(
+      { calls: [callFixture('TALKING')], handle: refusing('transfer') },
+      function Shell() {
+        return (
+          <>
+            <SoftphoneBar />
+            <Cockpit />
+          </>
+        )
+      },
+    )
+    const grid = await screen.findByRole('group', { name: /call controls/i })
+    const bar = document.querySelector<HTMLElement>('[data-softphone-bar]')!
+    await transferTo(user, '3001', grid)
+    await screen.findByRole('alert')
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(within(bar).queryByRole('alert')).toBeNull()
+
+    // The bar's transfer opens a menu, not a dialog.
+    await user.click(within(bar).getByRole('button', { name: /^transfer$/i }))
+    const menu = await screen.findByRole('menu')
+    await user.type(within(menu).getByLabelText(/extension/i), '3002')
+    await user.click(within(menu).getByRole('button', { name: /^transfer$/i }))
+    expect(await within(bar).findByRole('alert')).toBeInTheDocument()
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+  })
+})
 
 describe('ringing', () => {
   it('declines', async () => {

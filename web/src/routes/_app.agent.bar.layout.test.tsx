@@ -3,7 +3,7 @@ import { describe } from 'vitest'
 
 import i18n from '@/lib/i18n'
 import { renderApp } from '@/test/app'
-import { CALLER, callFixture, presenceFixture } from '@/test/harness'
+import { CALLER, callFixture, presenceFixture, refusal } from '@/test/harness'
 import { digits } from '@/test/hostile'
 import {
   LayoutViolation, expectLayout, layoutTest, restoreLanguage, type LayoutContext,
@@ -151,6 +151,28 @@ describe('the agent top bar on a call', () => {
     call.parties[1].otherNumber = digits(40, 2)
     render({ presence: presenceFixture(), calls: [call] })
     await screen.findByTitle(i18n.t('call.answer'))
+    await expectBarReachable(ctx)
+  })
+
+  // A refused mute says why under the bar, in the language on screen (#1201).
+  layoutTest('agent bar (mute refused)', async (ctx) => {
+    const { user } = renderApp('/agent/contacts', {
+      contacts: [],
+      ...onCall('+8613800138000'),
+      handle: (r) => (r.method === 'POST' && r.path.endsWith('/mute') ? refusal(503, 'SWITCH_DOWN') : undefined),
+    }, { role: 'AGENT' })
+    await screen.findByTitle(i18n.t('call.transfer'))
+    await user.click(screen.getByRole('button', { name: i18n.t('call.mute') }))
+    const alert = await screen.findByRole('alert')
+    if (alert.textContent !== i18n.t('errors.SWITCH_DOWN')) {
+      throw new LayoutViolation(`${ctx.screen} @ ${ctx.viewport.width} [${ctx.lang}]: the refusal reads "${alert.textContent}"`)
+    }
+    const rect = alert.getBoundingClientRect()
+    if (rect.width === 0 || rect.height === 0 || rect.left < 0 || rect.right > window.innerWidth || rect.bottom > window.innerHeight) {
+      throw new LayoutViolation(
+        `${ctx.screen} @ ${ctx.viewport.width} [${ctx.lang}]: the refusal lies at ${Math.round(rect.left)}..${Math.round(rect.right)}, ${Math.round(rect.top)}..${Math.round(rect.bottom)}`,
+      )
+    }
     await expectBarReachable(ctx)
   })
 })

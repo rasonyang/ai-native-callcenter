@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { skipToken, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
 import { CDRS_KEY, type Disposition } from './ledger'
@@ -361,41 +361,109 @@ export function useWaitingCalls(enabled: boolean) {
   })
 }
 
+const CONTROL_REFUSAL_KEY = ['callControlRefusal'] as const
+
+/** A set of call controls. The name outlives a mount, so a refusal is still
+ *  there when the agent leaves the page and comes back. */
+type ControlSurface = 'bar' | 'card'
+
+type CallParty = CallSnapshot['parties'][number]
+
+/** The agent's leg as it was at a press. */
+interface PressedLeg {
+  partyId: string
+  state: CallParty['state']
+  isMuted: boolean
+}
+
+/** The last press of a call control, when it was refused. */
+interface ControlRefusal {
+  error: Error
+  /** The call and the agent's leg of it that the press was made on. */
+  callId: string
+  leg: PressedLeg | undefined
+  pressedOn: ControlSurface | undefined
+}
+
 /**
- * What an agent can do to a call. `offerId` is the `partyId` of the leg that
- * rings them, for a caller that shows an answer button: every offer is a new
- * leg, of a new call or of the same call offered again.
+ * What an agent can do to a call. A caller that shows the controls passes the
+ * call on screen, the agent's own leg of it and which controls it is; one that
+ * only sends tones passes nothing. Every offer is a new leg, of a new call or
+ * of the same call offered again.
  */
-export function useCallActions(offerId?: string) {
+export function useCallActions({ surface, callId, leg }: {
+  surface?: ControlSurface
+  callId?: string
+  leg?: CallParty
+} = {}) {
   const queryClient = useQueryClient()
   // Call state is authoritative on the switch, so an action refetches rather
   // than guessing what the switch will do next.
   const settle = () => void queryClient.invalidateQueries({ queryKey: CALLS_KEY })
 
+  // One refusal for the whole page, because the bar and the cockpit control the
+  // same call: a press on either replaces what the last one said, and only the
+  // one that was pressed shows it. Nothing fetches it.
+  const { data: refusal } = useQuery<ControlRefusal | null>({
+    queryKey: CONTROL_REFUSAL_KEY,
+    queryFn: skipToken,
+  })
+  const control = {
+    // The leg is taken at the press: by the time the answer is back the screen
+    // may be on another call, or the leg in another state.
+    onMutate: (): PressedLeg | undefined => {
+      queryClient.setQueryData<ControlRefusal | null>(CONTROL_REFUSAL_KEY, null)
+      return leg && { partyId: leg.partyId, state: leg.state, isMuted: Boolean(leg.isMuted) }
+    },
+    onError: (error: Error, pressedCallId: string, pressedLeg: PressedLeg | undefined) => {
+      const refused: ControlRefusal = {
+        error, callId: pressedCallId, leg: pressedLeg, pressedOn: surface,
+      }
+      queryClient.setQueryData<ControlRefusal | null>(CONTROL_REFUSAL_KEY, refused)
+    },
+    onSettled: settle,
+  }
+  const isOnPressedLeg =
+    refusal != null && refusal.callId === callId && refusal.leg?.partyId === leg?.partyId
+  const hasLegChanged =
+    isOnPressedLeg &&
+    (refusal.leg?.state !== leg?.state || refusal.leg?.isMuted !== (leg && Boolean(leg.isMuted)))
+  // Dropped and not only hidden, or it would return with the leg's old state.
+  // Either surface drops it: the one that was pressed may be off the screen.
+  useEffect(() => {
+    if (hasLegChanged) queryClient.setQueryData<ControlRefusal | null>(CONTROL_REFUSAL_KEY, null)
+  }, [hasLegChanged, queryClient])
+
   // A changed `mutationKey` resets the mutation, so a press counts only for the
   // offer it was made on.
-  const answer = useMutation({
-    mutationKey: ['calls', 'answer', offerId],
+  const answer = useMutation<void, Error, string, PressedLeg | undefined>({
+    mutationKey: ['calls', 'answer', leg?.partyId],
     mutationFn: callApi.answer,
-    onSettled: settle,
+    ...control,
   })
+  const isRefusalShown = isOnPressedLeg && !hasLegChanged && refusal.pressedOn === surface
 
   return {
+    /** Why the last answer, mute, unmute, hold, retrieve, transfer or hang-up
+     *  pressed on this surface was refused, until the next press or until the
+     *  leg is no longer as it was at the press. */
+    controlError: isRefusalShown ? refusal.error : undefined,
     answer,
     // Answering is not instant: the phone gathers ICE before it picks up, which
     // takes seconds after the request has succeeded. Saying so beats a button
     // that looks like it did nothing.
     isAnswering: answer.isPending || answer.isSuccess,
-    hold: useMutation({ mutationFn: callApi.hold, onSettled: settle }),
-    retrieve: useMutation({ mutationFn: callApi.retrieve, onSettled: settle }),
-    hangup: useMutation({ mutationFn: callApi.hangup, onSettled: settle }),
-    transfer: useMutation({
-      mutationFn: ({ callId, destination }: { callId: string; destination: string }) =>
-        callApi.transfer(callId, destination),
-      onSettled: settle,
+    hold: useMutation<void, Error, string, PressedLeg | undefined>({ mutationFn: callApi.hold, ...control }),
+    retrieve: useMutation<void, Error, string, PressedLeg | undefined>({ mutationFn: callApi.retrieve, ...control }),
+    hangup: useMutation<void, Error, string, PressedLeg | undefined>({ mutationFn: callApi.hangup, ...control }),
+    transfer: useMutation<void, Error, { callId: string; destination: string }, PressedLeg | undefined>({
+      mutationFn: ({ callId, destination }) => callApi.transfer(callId, destination),
+      ...control,
+      onError: (error, pressed, pressedLeg) =>
+        control.onError(error, pressed.callId, pressedLeg),
     }),
-    mute: useMutation({ mutationFn: callApi.mute, onSettled: settle }),
-    unmute: useMutation({ mutationFn: callApi.unmute, onSettled: settle }),
+    mute: useMutation<void, Error, string, PressedLeg | undefined>({ mutationFn: callApi.mute, ...control }),
+    unmute: useMutation<void, Error, string, PressedLeg | undefined>({ mutationFn: callApi.unmute, ...control }),
     // Tones change nothing about the call, so this one does not resettle the
     // snapshot — a refetch per keypress would be noise.
     sendDtmf: useMutation({

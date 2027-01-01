@@ -168,7 +168,7 @@ function CallPanel({ call }: { call: CallSnapshot }) {
   // Dialling on a screen whose owner was the one being rung.
   const { data: presence } = usePresence(true)
   const mine = myParty(call, presence?.agentId)
-  const actions = useCallActions(mine?.partyId)
+  const actions = useCallActions({ surface: 'card', callId: call.callId, leg: mine })
   const other = otherParty(call, mine?.agentId)
   const elapsedSec = useElapsedSec(conversationStartedAt(call, presence?.agentId))
 
@@ -269,7 +269,12 @@ function CallPanel({ call }: { call: CallSnapshot }) {
           >
             {isHeld ? <Play /> : <Pause />}
           </CallActionButton>
-          <TransferButton callId={call.callId} disabled={isInternal} />
+          <TransferButton
+            disabled={isInternal}
+            onTransfer={(destination) =>
+              actions.transfer.mutate({ callId: call.callId, destination })
+            }
+          />
           <DTMFButton callId={call.callId} />
           <Button
             variant="destructive"
@@ -281,6 +286,11 @@ function CallPanel({ call }: { call: CallSnapshot }) {
             <PhoneOff />
           </Button>
         </div>
+      )}
+      {actions.controlError && (
+        <p role="alert" className="mt-2 text-xs" style={{ color: 'var(--state-breach)' }}>
+          {describeError(actions.controlError, t)}
+        </p>
       )}
     </Card>
   )
@@ -361,17 +371,25 @@ function DTMFButton({ callId }: { callId: string }) {
   )
 }
 
-/** Transfer sends the far end to a queue extension or a number. */
-function TransferButton({ callId, disabled }: { callId: string; disabled?: boolean }) {
+/**
+ * Transfer sends the far end to a queue extension or a number. The request is
+ * the panel's, which shows its refusal: the popover is closed by then.
+ */
+function TransferButton({
+  disabled,
+  onTransfer,
+}: {
+  disabled?: boolean
+  onTransfer: (destination: string) => void
+}) {
   const { t } = useTranslation()
-  const actions = useCallActions()
   const [destination, setDestination] = useState('')
   const [open, setOpen] = useState(false)
 
   const send = () => {
     const target = destination.trim()
     if (!target) return
-    actions.transfer.mutate({ callId, destination: target })
+    onTransfer(target)
     setDestination('')
     setOpen(false)
   }

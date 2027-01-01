@@ -1,10 +1,10 @@
-import { screen } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import { describe } from 'vitest'
 
 import i18n from '@/lib/i18n'
 import { renderApp } from '@/test/app'
 import {
-  CALL_ID, CALLER, callFixture, cdrFixture, contactFixture, openWrapUpFixture, presenceFixture,
+  CALL_ID, CALLER, callFixture, cdrFixture, contactFixture, openWrapUpFixture, presenceFixture, refusal,
 } from '@/test/harness'
 import { asciiRun, digits, mixedNote, words } from '@/test/hostile'
 import {
@@ -245,6 +245,30 @@ describe('the agent dashboard with hostile values', () => {
   layoutTest('agent dashboard (40-digit number while wrapping up)', async (ctx) => {
     render({ ...wrappingUp(digits(40, 1)), contacts: [] })
     await screen.findByLabelText(i18n.t('agent.wrapUpNote'))
+    await expectCockpit(ctx)
+  })
+
+  // A refused mute on the call card says why, in the language on screen (#1201).
+  layoutTest('agent dashboard (mute refused)', async (ctx) => {
+    const call = callFixture('TALKING')
+    const { user } = renderApp('/agent', {
+      contacts: [],
+      presence: presenceFixture({ state: 'READY', availability: 'ON_CALL' }),
+      calls: [call],
+      handle: (r) => (r.method === 'POST' && r.path.endsWith('/mute') ? refusal(503, 'SWITCH_DOWN') : undefined),
+    }, { role: 'AGENT' })
+    const grid = await screen.findByRole('group', { name: i18n.t('call.controls') })
+    await user.click(within(grid).getByRole('button', { name: i18n.t('call.mute') }))
+    const alert = await screen.findByRole('alert')
+    if (alert.textContent !== i18n.t('errors.SWITCH_DOWN')) {
+      throw new LayoutViolation(`${ctx.screen} @ ${ctx.viewport.width} [${ctx.lang}]: the refusal reads "${alert.textContent}"`)
+    }
+    const rect = alert.getBoundingClientRect()
+    if (rect.width === 0 || rect.height === 0 || rect.left < 0 || rect.right > window.innerWidth || rect.bottom > window.innerHeight) {
+      throw new LayoutViolation(
+        `${ctx.screen} @ ${ctx.viewport.width} [${ctx.lang}]: the refusal lies at ${Math.round(rect.left)}..${Math.round(rect.right)}, ${Math.round(rect.top)}..${Math.round(rect.bottom)}`,
+      )
+    }
     await expectCockpit(ctx)
   })
 })

@@ -17,6 +17,7 @@ import {
   identityFixture,
   installFakeExtension,
   presenceFixture,
+  refusal,
   renderWithProviders,
   type Backend,
   type FakeExtension,
@@ -266,6 +267,260 @@ describe('call controls', () => {
         expect(answers(api)).toEqual([`/calls/${CALL_ID}/answer`, `/calls/${callId}/answer`]),
       )
     })
+  })
+})
+
+/** What the server answers a control the switch did not carry out. */
+const REFUSALS = [
+  [500, 'INTERNAL', 'Something went wrong.'],
+  [503, 'SWITCH_DOWN', 'The telephony switch is unreachable.'],
+  [409, 'CONFLICT', 'That change conflicts with the current state.'],
+] as const
+
+/** Refuses one control of every call and lets everything else through. */
+const refusing = (action: string, status = 503, code = 'SWITCH_DOWN'): Backend['handle'] =>
+  (r) => (r.method === 'POST' && r.path.endsWith(`/${action}`) ? refusal(status, code) : undefined)
+
+/** The call after this one: another caller, on a leg of its own. */
+const NEXT_CALLER = '+861083550999'
+function nextCall() {
+  const call = callFixture('TALKING')
+  call.callId = SECOND_CALL_ID
+  call.parties[0].number = NEXT_CALLER
+  call.parties[1].otherNumber = NEXT_CALLER
+  call.parties[1].partyId = 'leg-next'
+  return call
+}
+
+/** What the server answers a transfer it did not carry out. */
+const TRANSFER_REFUSALS = [
+  [409, 'TRANSFER_IN_PROGRESS', 'A transfer of this caller is already on its way. Wait for it to complete.'],
+  [500, 'INTERNAL', 'Something went wrong.'],
+  [503, 'SWITCH_DOWN', 'The telephony switch is unreachable.'],
+] as const
+
+/** An answer has no 409. */
+const ANSWER_REFUSALS = [
+  [500, 'INTERNAL', 'Something went wrong.'],
+  [503, 'SWITCH_DOWN', 'The telephony switch is unreachable.'],
+] as const
+
+/** Opens the transfer control found in `scope`, types a destination and submits. */
+async function transferTo(
+  user: ReturnType<typeof renderWithProviders>['user'],
+  destination: string,
+  scope: HTMLElement = document.body,
+) {
+  await user.click(await within(scope).findByRole('button', { name: /^transfer$/i }))
+  const form = await screen.findByRole('menu')
+  await user.type(within(form).getByLabelText(/extension/i), destination)
+  await user.click(within(form).getByRole('button', { name: /^transfer$/i }))
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+}
+
+// A refusal the page kept to itself read as a dead button (#1201).
+describe('a refused call control', () => {
+  const CONTROLS = [
+    ['mute', callFixture('TALKING'), /^mute$/i, /^unmute$/i],
+    ['unmute', mutedCall(), /^unmute$/i, /^mute$/i],
+    ['hold', callFixture('TALKING'), /^hold$/i, /^resume$/i],
+    ['retrieve', callFixture('HELD'), /^resume$/i, /^hold$/i],
+    ['hangup', callFixture('TALKING'), /^hang up$/i, undefined],
+  ] as const
+
+  const cases = CONTROLS.flatMap(([action, call, button, opposite]) =>
+    REFUSALS.map(([status, code, text]) => ({ action, call, button, opposite, status, code, text })),
+  )
+
+  it.each(cases)(
+    '$action answered $status $code says so until the next press succeeds',
+    async ({ action, call, button, opposite, status, code, text }) => {
+      const { api, user, refetch } = await renderBar({
+        calls: [call],
+        handle: refusing(action, status, code),
+      })
+      await user.click(await screen.findByRole('button', { name: button }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(text)
+
+      // The switch still reports what it did before, and so does the button.
+      await refetch()
+      expect(screen.getByRole('alert')).toHaveTextContent(text)
+      expect(screen.getByRole('button', { name: button })).toBeEnabled()
+      if (opposite) expect(screen.queryByRole('button', { name: opposite })).toBeNull()
+
+      api.handle = undefined
+      await user.click(screen.getByRole('button', { name: button }))
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      expect(api.commands.filter((r) => r.path === `/calls/${CALL_ID}/${action}`)).toHaveLength(2)
+    },
+  )
+
+  it('is forgotten once another control succeeds', async () => {
+    const { api, user } = await renderBar({
+      calls: [callFixture('TALKING')],
+      handle: refusing('mute'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^mute$/i }))
+    await screen.findByRole('alert')
+    await user.click(screen.getByRole('button', { name: /^hold$/i }))
+    await waitFor(() =>
+      expect(api.commands).toContainEqual(expect.objectContaining({ path: `/calls/${CALL_ID}/hold` })),
+    )
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it.each(CONTROLS)('%s does not carry over to the next call', async (action, call, button) => {
+    const { api, user, refetch } = await renderBar({ calls: [call], handle: refusing(action) })
+    await user.click(await screen.findByRole('button', { name: button }))
+    await screen.findByRole('alert')
+    api.calls = [nextCall()]
+    await refetch()
+    expect((await screen.findAllByText(NEXT_CALLER)).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('does not carry over when the same call is offered again', async () => {
+    const { api, user, refetch } = await renderBar({
+      calls: [offer(CALL_ID, 'leg-1')],
+      handle: refusing('hangup'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^decline$/i }))
+    await screen.findByRole('alert')
+    api.calls = [offer(CALL_ID, 'leg-2')]
+    await refetch()
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it('is not shown on the next call when its answer comes late', async () => {
+    let answerMute!: (response: Response) => void
+    const { api, user, refetch } = await renderBar({
+      calls: [callFixture('TALKING')],
+      handle: (r) =>
+        r.path === `/calls/${CALL_ID}/mute`
+          ? new Promise<Response>((resolve) => { answerMute = resolve })
+          : refusing('hold', 409, 'CONFLICT')!(r),
+    })
+    await user.click(await screen.findByRole('button', { name: /^mute$/i }))
+    await waitFor(() => expect(answerMute).toBeDefined())
+    api.calls = [nextCall()]
+    await refetch()
+    await screen.findAllByText(NEXT_CALLER)
+    const reads = api.requests.length
+    answerMute(refusal(503, 'SWITCH_DOWN'))
+    // The late answer has been taken once the calls are read again after it.
+    await waitFor(() => expect(api.requests.length).toBeGreaterThan(reads))
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // A refusal of the next call's own control is still said.
+    await user.click(screen.getByRole('button', { name: /^hold$/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/conflicts with the current state/i)
+  })
+
+  it.each(TRANSFER_REFUSALS)(
+    'transfer answered %s %s says so until the next press succeeds',
+    async (status, code, text) => {
+      const { api, user, refetch } = await renderBar({
+        calls: [callFixture('TALKING')],
+        handle: refusing('transfer', status, code),
+      })
+      await transferTo(user, '3001')
+      expect(await screen.findByRole('alert')).toHaveTextContent(text)
+      await refetch()
+      expect(screen.getByRole('alert')).toHaveTextContent(text)
+
+      api.handle = undefined
+      await transferTo(user, '3002')
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      expect(
+        api.commands.filter((r) => r.path === `/calls/${CALL_ID}/transfer`).map((r) => r.body),
+      ).toEqual([{ destination: '3001' }, { destination: '3002' }])
+    },
+  )
+
+  it('transfer does not carry over to the next call', async () => {
+    const { api, user, refetch } = await renderBar({
+      calls: [callFixture('TALKING')],
+      handle: refusing('transfer'),
+    })
+    await transferTo(user, '3001')
+    await screen.findByRole('alert')
+    api.calls = [nextCall()]
+    await refetch()
+    expect((await screen.findAllByText(NEXT_CALLER)).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each(ANSWER_REFUSALS)(
+    'answer answered %s %s says so until the next press succeeds',
+    async (status, code, text) => {
+      const { api, user, refetch } = await renderBar({
+        calls: [offer(CALL_ID, 'leg-1')],
+        handle: refusing('answer', status, code),
+      })
+      await user.click(await screen.findByRole('button', { name: /^answer$/i }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(text)
+      await refetch()
+      expect(screen.getByRole('alert')).toHaveTextContent(text)
+      expect(answerButton()).toBeEnabled()
+
+      api.handle = undefined
+      await user.click(answerButton())
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      await waitFor(() => expect(answers(api)).toHaveLength(2))
+    },
+  )
+
+  it.each([
+    ['the next call', SECOND_CALL_ID],
+    ['the same call offered again', CALL_ID],
+  ])('answer does not carry over to %s', async (_case, callId) => {
+    const { api, user, refetch } = await renderBar({
+      calls: [offer(CALL_ID, 'leg-1')],
+      handle: refusing('answer'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^answer$/i }))
+    await screen.findByRole('alert')
+    api.calls = [offer(callId, 'leg-2')]
+    await refetch()
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(answerButton()).toBeEnabled()
+  })
+
+  it('answer goes once the same leg is talking after all', async () => {
+    const { api, user, refetch } = await renderBar({
+      calls: [offer(CALL_ID, 'leg-1')],
+      handle: refusing('answer'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^answer$/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The telephony switch is unreachable.')
+    const answered = callFixture('TALKING')
+    answered.parties[1].partyId = 'leg-1'
+    api.calls = [answered]
+    await refetch()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^mute$/i })).toBeEnabled())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each([
+    ['muted', mutedCall(), /^unmute$/i],
+    ['held', callFixture('HELD'), /^resume$/i],
+  ])('goes for good once the leg is %s without a press here', async (_case, changed, button) => {
+    const { api, user, refetch } = await renderBar({
+      calls: [callFixture('TALKING')],
+      handle: refusing('mute'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^mute$/i }))
+    await screen.findByRole('alert')
+    api.calls = [changed]
+    await refetch()
+    await screen.findByRole('button', { name: button })
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // Back as it was at the press, the leg does not bring the message back.
+    api.calls = [callFixture('TALKING')]
+    await refetch()
+    await waitFor(() => expect(screen.queryByRole('button', { name: button })).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })
 
