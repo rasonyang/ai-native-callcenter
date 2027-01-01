@@ -233,6 +233,7 @@ func TestAToolCallIsAWholeTurn(t *testing.T) {
 	f := newFakeDoubao(t, acceptSession)
 	session := startedSession(t, f)
 
+	before := time.Now().UTC()
 	f.send(map[string]any{
 		"type": "response.function_call_arguments.done",
 		"items": []map[string]any{
@@ -246,6 +247,12 @@ func TestAToolCallIsAWholeTurn(t *testing.T) {
 		provider.EventTypeToolCall,
 		provider.EventTypeResponseDone,
 	)
+	// This protocol reports no speech end, so the response's own start is what
+	// decides whether a tool call can be a reaction to caller speech (#1060).
+	if startedAt := events[0].StartedAt; startedAt.IsZero() ||
+		startedAt.Before(before.Add(-time.Second)) || startedAt.After(time.Now().UTC()) {
+		t.Errorf("StartedAt = %v on the tool-call response, want ~%v", startedAt, before)
+	}
 	if got := events[1]; got.ToolCallID != "call-a" || got.ToolName != "lookup_balance" ||
 		got.ToolArgs != `{"accountId":"42"}` {
 		t.Errorf("the first tool call is %+v, want the item as it arrived", got)

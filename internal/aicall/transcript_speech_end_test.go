@@ -16,19 +16,30 @@ import (
 // those words arrives. Where the engine reports no end, the start still
 // decides, as it did for #587.
 //
+// The times here are fixed in the past rather than produced by sleeping: what
+// the actor compares is the times the events carry, so a test that waits for
+// the scheduler measures the machine instead of the rule. The response's start
+// is also the session's own start, so these tests fail when the session stamps
+// the moment it handles the event instead of the time the event reports.
+//
+
+// at returns a time offset from a base a minute in the past, so every stamp is
+// before "now" however slow the machine is.
+func at(base time.Time, offset time.Duration) time.Time { return base.Add(offset) }
 
 func TestAResponseStartedDuringSpeechDoesNotMarkTheLateTranscript(t *testing.T) {
 	h, transcripts, callID := transcriptLagDriveCall(t)
 
-	spokenAt := time.Now().UTC()
+	base := time.Now().UTC().Add(-time.Minute)
+	spokenAt := base
+	spokenUntil := at(base, 200*time.Millisecond)
+
 	h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "u-1"}
-	time.Sleep(80 * time.Millisecond)
 	// The response that answers an earlier sentence, created while the caller
 	// is still speaking this one.
-	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted,
+		StartedAt: at(base, 80*time.Millisecond)}
 	h.model.events <- transcriptLagToolCall()
-	time.Sleep(80 * time.Millisecond)
-	spokenUntil := time.Now().UTC()
 	h.model.events <- provider.Event{Type: provider.EventTypeSpeechStopped, ItemID: "u-1"}
 	h.model.events <- provider.Event{Type: provider.EventTypeInputTranscript,
 		ItemID: "u-1", Text: transcriptLagCallerWords, IsFinal: true,
@@ -47,18 +58,16 @@ func TestAResponseStartedDuringSpeechDoesNotMarkTheLateTranscript(t *testing.T) 
 func TestAResponseStartedAfterSpeechEndMarksTheLateTranscript(t *testing.T) {
 	h, transcripts, callID := transcriptLagDriveCall(t)
 
-	spokenAt := time.Now().UTC()
+	base := time.Now().UTC().Add(-time.Minute)
 	h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "u-1"}
-	time.Sleep(40 * time.Millisecond)
-	spokenUntil := time.Now().UTC()
 	h.model.events <- provider.Event{Type: provider.EventTypeSpeechStopped, ItemID: "u-1"}
-	time.Sleep(40 * time.Millisecond)
 	// The response to those words, created after the caller finished.
-	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted,
+		StartedAt: at(base, 300*time.Millisecond)}
 	h.model.events <- transcriptLagToolCall()
 	h.model.events <- provider.Event{Type: provider.EventTypeInputTranscript,
 		ItemID: "u-1", Text: transcriptLagCallerWords, IsFinal: true,
-		StartedAt: spokenAt, EndedAt: spokenUntil}
+		StartedAt: base, EndedAt: at(base, 200*time.Millisecond)}
 
 	caller := transcriptLagCallerLine(t, awaitTranscriptLagRows(t, transcripts, callID))
 	if caller.Content["isTranscribedLate"] != true {
@@ -72,13 +81,13 @@ func TestAResponseStartedAfterSpeechEndMarksTheLateTranscript(t *testing.T) {
 func TestWithoutASpeechEndTheStartStillDecides(t *testing.T) {
 	h, transcripts, callID := transcriptLagDriveCall(t)
 
-	spokenAt := time.Now().UTC()
+	base := time.Now().UTC().Add(-time.Minute)
 	h.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "u-1"}
-	time.Sleep(80 * time.Millisecond)
-	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	h.model.events <- provider.Event{Type: provider.EventTypeResponseStarted,
+		StartedAt: at(base, 80*time.Millisecond)}
 	h.model.events <- transcriptLagToolCall()
 	h.model.events <- provider.Event{Type: provider.EventTypeInputTranscript,
-		ItemID: "u-1", Text: transcriptLagCallerWords, IsFinal: true, StartedAt: spokenAt}
+		ItemID: "u-1", Text: transcriptLagCallerWords, IsFinal: true, StartedAt: base}
 
 	caller := transcriptLagCallerLine(t, awaitTranscriptLagRows(t, transcripts, callID))
 	if caller.Content["isTranscribedLate"] != true {

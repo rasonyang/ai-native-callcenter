@@ -324,7 +324,7 @@ func (s *Session) onToolCalls(event *wireEvent) {
 	s.toolResults = make(map[string]string, len(order))
 	s.mu.Unlock()
 
-	s.emit(provider.Event{Type: provider.EventTypeResponseStarted})
+	s.emit(provider.Event{Type: provider.EventTypeResponseStarted, StartedAt: s.now()})
 	for _, item := range event.Items {
 		arguments := item.Arguments
 		if arguments == "" {
