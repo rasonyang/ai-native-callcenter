@@ -252,7 +252,8 @@ func (c *Coordinator) queueJoined(ctx context.Context, ev SwitchEvent) {
 }
 
 // queueJoinedWith records a caller joining a queue whose configuration is
-// already resolved.
+// already resolved. A join that comes after its stay's bridge, which a reconnect
+// found first (replayBridge), is of a caller who no longer waits.
 func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue QueueSummary) {
 	if ev.MemberChannelID == "" {
 		return
@@ -275,9 +276,11 @@ func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue
 	// for anything else. A caller the registry does not know is still waiting,
 	// so the entry stands with the switch's own view of the number.
 	call.FromNumber = ev.ANI
+	isBridged := false
 	if callID, known := c.registry.CallForChannel(ev.MemberChannelID); known {
 		call.CallID = callID
 		_ = c.registry.Do(callID, func(inner *Call) {
+			isBridged = inner.isJoinOfBridged(ev)
 			call.CallType = inner.CallType
 			call.Language = inner.Language
 			call.UserData = inner.UserData
@@ -287,7 +290,7 @@ func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue
 		})
 	}
 
-	if !c.waiting.join(call) {
+	if isBridged || !c.waiting.join(call) {
 		return
 	}
 	c.publish(ctx, events.Event{

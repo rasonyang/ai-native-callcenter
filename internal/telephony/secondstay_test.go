@@ -137,6 +137,30 @@ func (r *requeued) over(joined int, stayID, queue string) {
 	r.end(250, r.trunk, normal, normal)
 }
 
+// wantNobodyWaiting checks the waiting line every screen reads.
+func (r *requeued) wantNobodyWaiting(when string) {
+	r.t.Helper()
+	for _, w := range r.c.AllWaitingCalls() {
+		r.t.Errorf("%s the caller is waiting in %s since %d s, stay %q", when, w.QueueName,
+			int(w.JoinedAt.Sub(base).Seconds()), w.stayID)
+	}
+}
+
+// wantJoinedRows checks how many JOINED rows the journey has.
+func (r *requeued) wantJoinedRows(want int) {
+	r.t.Helper()
+	rows := r.journey.written()
+	got := 0
+	for _, row := range rows {
+		if strings.HasPrefix(row, "JOINED") {
+			got++
+		}
+	}
+	if got != want {
+		r.t.Errorf("%d JOINED rows, want %d: %q", got, want, rows)
+	}
+}
+
 // stays is every stay of the finished call.
 func (r *requeued) stays() []string {
 	r.t.Helper()
@@ -197,6 +221,7 @@ func TestABridgeFoundOnAReconnectIsOnTheStayItEnded(t *testing.T) {
 		{"the first stay's end missed as well", func(r *requeued) {
 			r.secondMissed("support")
 			r.reconnect(80)
+			r.wantNobodyWaiting("after the reconnect")
 			r.over(60, "s2", "support")
 		}, []string{"support join 10 bridge - left - cause / wait 0", second}, []string{bridged10}},
 		{"two reconnects, and the announcement after them", func(r *requeued) {
@@ -207,6 +232,18 @@ func TestABridgeFoundOnAReconnectIsOnTheStayItEnded(t *testing.T) {
 			r.wantSilence("the announcement", func() { r.bridged(70, 60, "s2", "support", r.phone) })
 			r.over(60, "s2", "support")
 		}, []string{timedOut, second}, []string{bridged10}},
+		{"the join and the announcement after the reconnect", func(r *requeued) {
+			r.answeredFirst()
+			r.left(59, 10, "s1", "support", "Terminated", "")
+			r.secondMissed("support")
+			r.reconnect(80)
+			r.join(60, "s2", "support")
+			r.wantNobodyWaiting("after the late join")
+			r.bridged(70, 60, "s2", "support", r.phone)
+			r.wantNobodyWaiting("after the late announcement")
+			r.over(60, "s2", "support")
+			r.wantJoinedRows(1) // the first stay's: the late join adds none
+		}, []string{answered, second}, []string{bridged10, bridged10}},
 		{"the second join heard", func(r *requeued) {
 			r.timeOut()
 			r.join(60, "s2", "support")
@@ -299,6 +336,21 @@ func TestABridgeFoundOnAReconnectIsOnTheStayItEnded(t *testing.T) {
 			r.reconnect(90)
 			r.over(10, "s1", "support")
 		}, []string{"support join 10 bridge 70 left 250 cause Terminated/ wait 60"}, []string{"BRIDGED 60000"}},
+		// The switch resumes an abandoned wait under the same member id.
+		{"one stay, abandoned and resumed", func(r *requeued) {
+			r.timeOut()
+			r.lists("s1", "support", 10, 70, "Answered")
+			r.answeredUnheard()
+			r.reconnect(80)
+			r.over(10, "s1", "support")
+		}, []string{"support join 10 bridge 70 left 250 cause Terminated/ wait 60"}, []string{"BRIDGED 60000"}},
+		{"the link up, the first stay's end missed as well", func(r *requeued) {
+			r.create(65, r.phone, nil)
+			r.secondMissed("support")
+			r.checkAgent(80, testAgentID, nil, r.trunk, r.phone)
+			r.wantNobodyWaiting("after the check")
+			r.over(60, "s2", "support")
+		}, []string{"support join 10 bridge - left - cause / wait 0", second}, []string{bridged10}},
 		{"the link up, and the check of the agent's legs", func(r *requeued) {
 			r.timeOut()
 			r.create(65, r.phone, nil)

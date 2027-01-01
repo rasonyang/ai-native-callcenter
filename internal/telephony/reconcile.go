@@ -209,12 +209,20 @@ func (c *Coordinator) replayBridge(ctx context.Context, near, far dumped, member
 	if far.variable("cc_member_session_uuid") == nearID && c.isTrueOf(nearID, func(call *Call) (isMissed bool) {
 		if isListed {
 			stay, isMissed = call.stayOfMember(queue, member)
+			// An end heard of the stay the queue lists as answered was not its
+			// last: the switch resumes an abandoned wait under the same id.
+			if stay.StayID == member.QueueStayID {
+				stay.LeftAt = time.Time{}
+			}
 		} else {
 			stay = call.CurrentQueue()
 			isMissed = stay.Name == queue
 		}
 		return isMissed && stay.isWaitingAt(since)
 	}) {
+		// The caller is talking, so they wait in no stay. The waiting line may hold
+		// an earlier one, its end missed, which the bridge's own stay id would leave.
+		c.queueLeft(ctx, nearID, SwitchEvent{OccurredAt: since})
 		c.handle(ctx, SwitchEvent{Kind: KindQueueBridgeStart, OccurredAt: since, JoinedAt: stay.JoinedAt,
 			QueueStayID: stay.StayID, ChannelID: nearID, MemberChannelID: nearID, AgentChannelID: farID,
 			AgentName: far.variable("cc_agent"), Queue: queue})
