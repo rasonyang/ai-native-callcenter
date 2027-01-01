@@ -1404,7 +1404,11 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 		}
 		o.keepRefused(event, &guard.value, runtime, recorder, log)
 		didDispatch = true
+		isDoNotCall := runtime.IsDoNotCallWhileClosing(event.ToolName, event.ToolArgs)
 		output, moved = o.dispatch(ctx, event, batch, session, runtime, actions, log)
+		if isDoNotCall && runtime.IsDoNotCallKept() {
+			actions.answerCutClosingLine()
+		}
 	}
 	switch {
 	case refusal != refusalNone:

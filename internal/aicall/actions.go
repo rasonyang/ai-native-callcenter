@@ -90,7 +90,7 @@ type callActions struct {
 	// having played: the cut fell in the final sentence of a line that had
 	// finished generating (rule A) or this is the second interruption or later
 	// (rule D), both set in onBargeIn, or the caller cut in on it to ask not to
-	// be called again (dropCutClosingLine). Only then does a hangup from
+	// be called again (answerCutClosingLine). Only then does a hangup from
 	// the model over a speaking answer end the call on that answer
 	// (sayGoodbyeOnHangup). Reset by armAs.
 	isLineSaidByRule bool
@@ -457,25 +457,23 @@ func (a *callActions) RecordLead(ctx context.Context, request flow.LeadRequest) 
 	a.storedLead = request.Intent
 	a.log.Info("lead recorded", "intent", request.Intent,
 		"notesRunes", len([]rune(request.Notes)))
-	if request.Intent == flow.LeadDoNotCall {
-		a.dropCutClosingLine()
-	}
 	return flow.Succeeded(nil, ""), nil
 }
 
-// dropCutClosingLine counts the closing line as said once the caller has cut in
-// on it and a do-not-call request was recorded (#1234, owner decision): the
-// model's answer to the request is the last thing they hear, and the line is
-// not asked for after it. It does nothing while the caller has not cut the line.
-func (a *callActions) dropCutClosingLine() {
+// answerCutClosingLine lets the model's answer to a do-not-call request stand in
+// for the closing line the caller cut in on to make it (#1234, owner decision):
+// that answer is the last thing they hear, and the line is not asked for after
+// it (onTurnDone). The line stays owed until then, so an answer the caller
+// heard nothing of is still followed by it (onTurnDropped). It does nothing
+// while the caller has not cut the line.
+func (a *callActions) answerCutClosingLine() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.armed == nil || !a.isLineOwed || !a.isInterrupted {
 		return
 	}
-	a.isLineOwed = false
 	a.isLineSaidByRule = true
-	a.log.Info("the caller cut in on the closing line and asked not to be called again; counting it as said")
+	a.log.Info("the caller cut in on the closing line and asked not to be called again; the answer to them ends the call")
 }
 
 func (a *callActions) isAssistantShape() bool {
@@ -1164,6 +1162,8 @@ func (a *callActions) onTurnDone(turn int, isInterrupted, hasAudio bool) {
 			coverage, isSaid := saysTheClosingLine(a.closingLine, words)
 			switch {
 			case isSaid:
+			case a.isLineSaidByRule:
+				// The answer stands in for the line (answerCutClosingLine).
 			case a.isLineAskedAgain:
 				a.log.Warn("the closing line was not said; ending the call without it",
 					"turn", turn, "coverage", coverage)
