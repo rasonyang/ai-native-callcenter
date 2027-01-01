@@ -52,10 +52,28 @@ type AttemptStore struct {
 	q        *queries.Queries
 	finish   attemptFinisher
 	onFinish func(campaign.Finished)
+	onFiled  func(Callback)
 }
 
 func (s *Store) Attempts() *AttemptStore {
-	return &AttemptStore{pool: s.Pool, q: s.Queries, finish: s.finisher(), onFinish: s.OnAttemptFinished}
+	return &AttemptStore{pool: s.Pool, q: s.Queries, finish: s.finisher(), onFinish: s.OnAttemptFinished,
+		onFiled: s.OnCallbackFiled}
+}
+
+// announce says what the finish routine did, once its transaction holds.
+func (a *AttemptStore) announce(done *campaign.Finished, filed *Callback) {
+	if done != nil && a.onFinish != nil {
+		a.onFinish(*done)
+	}
+	announceFiled(a.onFiled, filed)
+}
+
+// announceFiled tells onFiled (Store.OnCallbackFiled) about a callback a
+// campaign call filed; nothing when none was.
+func announceFiled(onFiled func(Callback), filed *Callback) {
+	if filed != nil && onFiled != nil {
+		onFiled(*filed)
+	}
 }
 
 // Begin is the write-ahead step (design 10 section 5.3): in one transaction it
@@ -169,6 +187,7 @@ func (a *AttemptStore) Get(ctx context.Context, callID uuid.UUID) (campaign.Atte
 // had to guess.
 func (a *AttemptStore) Finish(ctx context.Context, callID uuid.UUID, e campaign.Ending) (*campaign.Finished, error) {
 	var done *campaign.Finished
+	var filed *Callback
 	err := txFor(ctx, a.pool, func(q *queries.Queries) error {
 		att, err := q.LockAttemptByCall(ctx, callID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -180,11 +199,11 @@ func (a *AttemptStore) Finish(ctx context.Context, callID uuid.UUID, e campaign.
 		if att.State != string(campaign.AttemptDialing) {
 			return nil
 		}
-		done, err = a.finish.apply(ctx, q, att, e)
+		done, filed, err = a.finish.apply(ctx, q, att, e)
 		return err
 	})
-	if err == nil && done != nil && a.onFinish != nil {
-		a.onFinish(*done)
+	if err == nil {
+		a.announce(done, filed)
 	}
 	return done, err
 }
@@ -209,13 +228,13 @@ func (a *AttemptStore) Void(ctx context.Context, callID uuid.UUID, now time.Time
 
 // fromCDR runs the finish routine for a CDR that was just written, when an
 // attempt carries its call id. It is the caller's transaction.
-func (f attemptFinisher) fromCDR(ctx context.Context, q *queries.Queries, cdr CDR) (*campaign.Finished, error) {
+func (f attemptFinisher) fromCDR(ctx context.Context, q *queries.Queries, cdr CDR) (*campaign.Finished, *Callback, error) {
 	att, err := q.LockAttemptByCall(ctx, cdr.CallID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("lock attempt: %w", err)
+		return nil, nil, fmt.Errorf("lock attempt: %w", err)
 	}
 	// The judgement of the call becomes owed before the finish routine runs, so
 	// the routine already sees it PENDING and leaves the lead's callback to the
@@ -231,16 +250,16 @@ func (f attemptFinisher) fromCDR(ctx context.Context, q *queries.Queries, cdr CD
 			ID: att.ID, DeadlineSec: int32(campaign.LeadJudgeDeadline / time.Second),
 		})
 		if err != nil {
-			return nil, fmt.Errorf("owe the lead's judgement: %w", err)
+			return nil, nil, fmt.Errorf("owe the lead's judgement: %w", err)
 		}
 		att, isOwed = owed, true
 	}
-	done, err := f.apply(ctx, q, att, endingFromCDR(cdr))
+	done, filed, err := f.apply(ctx, q, att, endingFromCDR(cdr))
 	if done != nil && isOwed {
 		done.IsLeadJudgementOwed = true
 		done.DeclaredLeadIntent = campaign.LeadIntent(deref(att.DeclaredLeadIntent))
 	}
-	return done, err
+	return done, filed, err
 }
 
 // isJudgedCall reports whether a CDR is of a call whose lead a text model
@@ -369,9 +388,11 @@ func techInt(v any) int {
 // verdict left of it, so a record revised after a verdict lowered the lead
 // does not reopen the contact. It is decided here, where the attempt's lead is
 // read, before anything is counted or stored; Classify reads CDR facts only.
-func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att queries.CampaignAttempt, e campaign.Ending) (*campaign.Finished, error) {
+//
+// The callback the lead filed comes back too; nil when it filed none.
+func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att queries.CampaignAttempt, e campaign.Ending) (*campaign.Finished, *Callback, error) {
 	if !e.Outcome.IsValid() {
-		return nil, fmt.Errorf("campaign: %q is not an outcome", e.Outcome)
+		return nil, nil, fmt.Errorf("campaign: %q is not an outcome", e.Outcome)
 	}
 	lead := campaign.LeadIntent(deref(att.LeadIntent))
 	if e.Outcome == campaign.OutcomeMachineAnswered &&
@@ -384,7 +405,7 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 		deref(att.HangupCause) == e.HangupCause && int(derefInt(att.TalkSec)) == e.TalkSec &&
 		derefInt(att.SIPStatus) == derefInt(sipStatus) && deref(att.EndedBy) == string(e.EndedBy) &&
 		deref(att.BotOpening) == string(e.BotOpening) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	endedAt := e.EndedAt
 	if endedAt.IsZero() {
@@ -393,15 +414,15 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 
 	contact, err := q.LockCampaignContact(ctx, att.CampaignContactID)
 	if err != nil {
-		return nil, fmt.Errorf("lock contact: %w", err)
+		return nil, nil, fmt.Errorf("lock contact: %w", err)
 	}
 	camRow, err := q.GetCampaign(ctx, att.CampaignID)
 	if err != nil {
-		return nil, fmt.Errorf("get campaign: %w", err)
+		return nil, nil, fmt.Errorf("get campaign: %w", err)
 	}
 	cam, err := campaignOfGet(camRow)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	counters := campaign.Counters{Attempts: int(contact.Attempts), SystemFailures: int(contact.SystemFailures)}
@@ -420,16 +441,17 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 		IsTouched: campaign.IsTouched(e.Outcome), FinishedAt: pgtype.Timestamptz{Time: endedAt, Valid: true},
 		SIPStatus: sipStatus, EndedBy: textPtr(string(e.EndedBy)), BotOpening: textPtr(string(e.BotOpening)),
 	}); err != nil {
-		return nil, fmt.Errorf("finish attempt: %w", err)
+		return nil, nil, fmt.Errorf("finish attempt: %w", err)
 	}
 
-	if err := leadSideEffects(ctx, q, att, cam, lead); err != nil {
-		return nil, err
+	filed, err := leadSideEffects(ctx, q, att, cam, lead)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	isLatest, err := q.AttemptIsLatest(ctx, att.ID)
 	if err != nil {
-		return nil, fmt.Errorf("is latest attempt: %w", err)
+		return nil, nil, fmt.Errorf("is latest attempt: %w", err)
 	}
 	done := &campaign.Finished{
 		CampaignID: att.CampaignID, ContactID: att.CampaignContactID, AttemptID: att.ID,
@@ -441,7 +463,7 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 	}
 	if isLatest != nil && !*isLatest {
 		done.NextAttemptAt = timeOrNil(contact.NextAttemptAt)
-		return done, q.AdjustCampaignContactCounters(ctx, queries.AdjustCampaignContactCountersParams{
+		return done, filed, q.AdjustCampaignContactCounters(ctx, queries.AdjustCampaignContactCountersParams{
 			ID: contact.ID, Attempts: int32(counters.Attempts), SystemFailures: int32(counters.SystemFailures),
 		})
 	}
@@ -478,12 +500,12 @@ func (f attemptFinisher) apply(ctx context.Context, q *queries.Queries, att quer
 		LastAttemptID: att.ID, LastCallID: att.CallID,
 		LeadIntent: leadIntent, LeadNotes: leadNotes,
 	}); err != nil {
-		return nil, fmt.Errorf("settle contact: %w", err)
+		return nil, nil, fmt.Errorf("settle contact: %w", err)
 	}
 	done.ContactStatus = settled.Status
 	done.NextAttemptAt = settled.NextAttemptAt
 	done.SettleReason = settled.Reason
-	return done, nil
+	return done, filed, nil
 }
 
 // isInterest reports whether a lead is a customer's interest, HIGH or MEDIUM.
@@ -499,32 +521,41 @@ func isInterest(l campaign.LeadIntent) bool {
 // While a text model is still to judge the lead (PENDING) nothing is filed: the
 // callback waits for the verdict, and the lead it leaves decides
 // (settleJudgedLead), NOT_JUDGED at the deadline included.
-func leadSideEffects(ctx context.Context, q *queries.Queries, att queries.CampaignAttempt, cam campaign.Campaign, lead campaign.LeadIntent) error {
+//
+// The callback comes back when this run filed it, for the transaction's owner
+// to announce.
+func leadSideEffects(ctx context.Context, q *queries.Queries, att queries.CampaignAttempt, cam campaign.Campaign, lead campaign.LeadIntent) (*Callback, error) {
 	switch {
 	case lead == campaign.LeadDoNotCall:
 		callID := att.CallID
 		if _, err := q.InsertDNCNumber(ctx, queries.InsertDNCNumberParams{
 			NumberE164: att.NumberE164, Source: DNCSourceConversation, CallID: &callID,
 		}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("file do-not-call: %w", err)
+			return nil, fmt.Errorf("file do-not-call: %w", err)
 		}
 	case slices.Contains(cam.CallbackLeadIntents, lead):
 		if campaign.LeadVerdict(deref(att.LeadVerdict)) == campaign.VerdictPending {
-			return nil
+			return nil, nil
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if _, err := q.InsertCallbackForCall(ctx, queries.InsertCallbackForCallParams{
+		row, err := q.InsertCallbackForCall(ctx, queries.InsertCallbackForCallParams{
 			ID: id, CallID: att.CallID, QueueID: cam.FollowUpQueueID,
 			PhoneNumber: att.NumberE164, Message: deref(att.LeadNotes),
 			LeadIntent: textPtr(string(lead)),
-		}); err != nil {
-			return fmt.Errorf("file callback: %w", err)
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil // the call filed its callback before
 		}
+		if err != nil {
+			return nil, fmt.Errorf("file callback: %w", err)
+		}
+		filed := callbackFromRow(row)
+		return &filed, nil
 	}
-	return nil
+	return nil, nil
 }
 
 func attemptOf(r queries.CampaignAttempt) campaign.Attempt {

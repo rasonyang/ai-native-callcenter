@@ -439,6 +439,7 @@ func (a *AttemptStore) FinishFromLedger(ctx context.Context, callID uuid.UUID) (
 	var (
 		found bool
 		done  *campaign.Finished
+		filed *Callback
 	)
 	err := txFor(ctx, a.pool, func(q *queries.Queries) error {
 		att, err := q.LockAttemptByCall(ctx, callID)
@@ -459,11 +460,11 @@ func (a *AttemptStore) FinishFromLedger(ctx context.Context, callID uuid.UUID) (
 		if att.State != string(campaign.AttemptDialing) {
 			return nil
 		}
-		done, err = a.finish.apply(ctx, q, att, endingFromCDR(fromRow(row, time.Now())))
+		done, filed, err = a.finish.apply(ctx, q, att, endingFromCDR(fromRow(row, time.Now())))
 		return err
 	})
-	if err == nil && done != nil && a.onFinish != nil {
-		a.onFinish(*done)
+	if err == nil {
+		a.announce(done, filed)
 	}
 	return found, err
 }

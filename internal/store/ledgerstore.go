@@ -43,6 +43,7 @@ type LedgerStore struct {
 	// onAttemptFinished announces it once the CDR's transaction holds.
 	attempts          attemptFinisher
 	onAttemptFinished func(campaign.Finished)
+	onCallbackFiled   func(Callback)
 	// defaultCountryCode completes a national callee into cdrs.to_number_e164.
 	defaultCountryCode string
 }
@@ -50,6 +51,7 @@ type LedgerStore struct {
 func (s *Store) Ledger() *LedgerStore {
 	return &LedgerStore{q: s.Queries, pool: s.Pool, onCallbackSettled: s.OnCallbackSettled,
 		attempts: s.finisher(), onAttemptFinished: s.OnAttemptFinished,
+		onCallbackFiled:    s.OnCallbackFiled,
 		defaultCountryCode: s.DefaultCountryCode}
 }
 
@@ -359,6 +361,7 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 	// happened.
 	var settled []Callback
 	var finished *campaign.Finished
+	var filed *Callback
 	err = txFor(ctx, l.pool, func(q *queries.Queries) error {
 		written, err := q.InsertCDR(ctx, params)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -394,7 +397,7 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 		// same transaction, so it never disagrees with the ledger (design 10
 		// section 5.4). Nothing is done when the write declined: that row
 		// knew less than the one already there.
-		if finished, err = l.attempts.fromCDR(ctx, q, cdr); err != nil {
+		if finished, filed, err = l.attempts.fromCDR(ctx, q, cdr); err != nil {
 			return err
 		}
 		// The row carries the campaign of that attempt (InsertCDR copies it);
@@ -418,6 +421,9 @@ func (l *LedgerStore) InsertCDR(ctx context.Context, cdr CDR) error {
 	})
 	if err == nil && finished != nil && l.onAttemptFinished != nil {
 		l.onAttemptFinished(*finished)
+	}
+	if err == nil {
+		announceFiled(l.onCallbackFiled, filed)
 	}
 	if err == nil && l.onCallbackSettled != nil {
 		for _, cb := range settled {

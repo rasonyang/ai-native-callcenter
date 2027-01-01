@@ -787,6 +787,20 @@ func TestABotCallbackIsAnnouncedToEveryone(t *testing.T) {
 	}
 }
 
+// So does a callback a campaign call filed for its lead (#1232).
+func TestACampaignCallsCallbackIsAnnouncedAsCreatedToEveryone(t *testing.T) {
+	t.Parallel()
+	pub := &recordingPublisher{}
+	callID := uuid.Must(uuid.NewV7())
+
+	filedCallback(t.Context(), pub)(store.Callback{CallID: &callID, LeadIntent: "HIGH"})
+
+	if len(pub.events) != 1 || pub.events[0].Type != events.TypeCallbackCreated ||
+		pub.events[0].CallID != &callID || !pub.scopes[0].IsBroadcast {
+		t.Errorf("published %+v to %+v, want one CALLBACK_CREATED of the call to everyone", pub.events, pub.scopes)
+	}
+}
+
 // A detail added to a callback already filed is an update of it, for everyone,
 // with the whole callback: a claimed one keeps its holder's name on the agents'
 // screens (#1184).
@@ -830,6 +844,7 @@ func TestABotCallbackEventCarriesTheCallersNameOnlyWhenOneWasGiven(t *testing.T)
 		{"CALLBACK_CREATED", events.TypeCallbackCreated, func(ctx context.Context, pub callbackPublisher) func(store.Callback) {
 			return func(cb store.Callback) { announceCallback(ctx, pub)(cb, true) }
 		}},
+		{"CALLBACK_CREATED of a campaign call", events.TypeCallbackCreated, filedCallback},
 		{"CALLBACK_UPDATED", events.TypeCallbackUpdated, settledCallback},
 	}
 	cases := []struct {

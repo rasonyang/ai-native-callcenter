@@ -334,7 +334,7 @@ sends, may gain keys, and should be read defensively.
 | `DEVICE_REACHABLE` | `SseAgentPresencePayload` | The registered phone answers the switch's keepalive. |
 | `DEVICE_UNREACHABLE` | `SseAgentPresencePayload` | The phone is registered but no longer answers; calls to it will ring out. |
 | `BOT_SESSION_STARTED` | `SseBotSessionStartedPayload` | The AI conversation is actually running (the bot leg answering is `PARTY_ESTABLISHED`; the model session opens afterwards and can fail). Supervision only. |
-| `CALLBACK_CREATED` | `SseCallbackEventPayload` | A callback was created. Broadcast. |
+| `CALLBACK_CREATED` | `SseCallbackEventPayload` | A callback was created, by the bot or for the lead of a campaign call. Broadcast. |
 | `CALLBACK_UPDATED` | `SseCallbackEventPayload` | A callback moved (claimed, completed, attempted, ...), or the caller added to it later in the same call: `message`, `callerName` or `phoneNumber` changed and `status` did not. Broadcast. |
 | `CAMPAIGN_UPDATED` | `SseCampaignUpdatedPayload` | An outbound campaign's progress; at most once a second per campaign. Supervision only. |
 | `SYSTEM_LINK` | unstable | Whether the switch connection is up (`isUp`). Broadcast. |

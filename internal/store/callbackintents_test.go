@@ -32,12 +32,22 @@ const noLead = campaign.LeadIntent("")
 
 // filed fails unless the call has the one callback wanted (none when lead is
 // empty): on the follow-up queue, for the contact's number, with the lead's
-// notes as its message and the lead it was filed for.
+// notes as its message and the lead it was filed for. That callback was
+// announced once, as the list returns it, and no other was (#1232).
 func (e *judgeEnv) filed(t *testing.T, stage string, callID uuid.UUID, number string, lead campaign.LeadIntent, message string) {
 	t.Helper()
 	list, _, err := e.ledger.ListCallbacks(context.Background(), "", &callID, 10, 0)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var announced []Callback
+	for _, cb := range e.announced {
+		if cb.CallID != nil && *cb.CallID == callID {
+			announced = append(announced, cb)
+		}
+	}
+	if got, want := jsonOf(t, announced), jsonOf(t, list); got != want {
+		t.Errorf("%s: announced %s, want what the list returns: %s", stage, got, want)
 	}
 	if lead == noLead {
 		if len(list) != 0 {
@@ -54,6 +64,19 @@ func (e *judgeEnv) filed(t *testing.T, stage string, callID uuid.UUID, number st
 		cb.LeadIntent != string(lead) || cb.Status != CallbackStatusOpen {
 		t.Errorf("%s: callback = %+v, want %s for %s on queue %s with message %q", stage, cb, lead, number, e.queueID, message)
 	}
+}
+
+// jsonOf is the callbacks as an event or GET /callbacks carries them.
+func jsonOf(t *testing.T, list []Callback) string {
+	t.Helper()
+	if len(list) == 0 {
+		return "none"
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // revise writes the call's CDR again with another length, so the finish routine
@@ -293,6 +316,69 @@ func TestAChangedSettingDecidesForTheLeadsThatBecomeFinalAfterIt(t *testing.T) {
 		e.revise(t, finished.CallID, 2*time.Minute)
 		e.filed(t, "the callback already filed", finished.CallID, finished.Number, campaign.LeadMedium, "send the offer")
 	})
+}
+
+// An ending without a CDR, and one read back from the ledger after a restart,
+// run the same finish routine, so the callback they file is announced too.
+func TestACallbackFiledWithoutItsCDRsWriteIsAnnounced(t *testing.T) {
+	ctx := context.Background()
+	start := ny(t, "2026-06-01 10:00")
+	e, _, contacts := openSetting(t, false, callbackSettings[0], 2)
+	lead := func(k int) campaign.Attempt {
+		t.Helper()
+		a := e.begin(t, contacts[k], start)
+		if ok, err := e.attempts.SetLead(ctx, a.CallID, campaign.LeadHigh, "send the offer"); err != nil || !ok {
+			t.Fatalf("set lead: %v %v", ok, err)
+		}
+		return a
+	}
+
+	a := lead(0)
+	if _, err := e.attempts.Finish(ctx, a.CallID, campaign.Ending{Outcome: campaign.OutcomeUnknown, EndedAt: start.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	e.filed(t, "finished without a CDR", a.CallID, a.Number, campaign.LeadHigh, "send the offer")
+
+	// A CDR that is in the ledger while its attempt is still DIALING.
+	b := lead(1)
+	if _, err := e.st.Pool.Exec(ctx, `INSERT INTO cdrs (call_id, started_at, ended_at, call_type, from_number, to_number, status, hangup_cause)
+		VALUES ($1, $2, $3, 'OUTBOUND', '95099', $4, 'ANSWERED', 'NORMAL_CLEARING')`,
+		b.CallID, start, start.Add(time.Minute), b.Number); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := e.attempts.FinishFromLedger(ctx, b.CallID); err != nil || !found {
+		t.Fatalf("finish from the ledger: %v %v", found, err)
+	}
+	e.filed(t, "finished from the ledger", b.CallID, b.Number, campaign.LeadHigh, "send the offer")
+}
+
+// A callback whose transaction is rolled back was never filed, so nothing is
+// announced. Writing the delivery comes after the callback, and fails here.
+func TestACallbackRolledBackIsNotAnnounced(t *testing.T) {
+	ctx := context.Background()
+	start := ny(t, "2026-06-01 10:00")
+	e, _, contacts := openSetting(t, true, callbackSettings[2], 2)
+	judging := e.call(t, contacts[0], campaign.LeadHigh, func(c *CDR) { c.BillSec = 55 })
+	flying := e.begin(t, contacts[1], start)
+	if ok, err := e.attempts.SetLead(ctx, flying.CallID, campaign.LeadHigh, "send the offer"); err != nil || !ok {
+		t.Fatalf("set lead: %v %v", ok, err)
+	}
+	if _, err := e.st.Pool.Exec(ctx, `ALTER TABLE webhook_deliveries ADD CONSTRAINT refused CHECK (false) NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := e.judges.ApplyLeadVerdict(ctx, judging.CallID, campaign.VerdictConfirmed, "why", ""); err == nil {
+		t.Fatal("the verdict was written, want its deliveries refused")
+	}
+	e.filed(t, "the verdict rolled back", judging.CallID, judging.Number, noLead, "")
+
+	// With the judge off the CDR files the callback itself.
+	e.st.LeadJudgeIntents, e.st.LeadJudgeMinDuration = nil, 0
+	cdr := cdrOf(flying.CallID, "NORMAL_CLEARING", CDRStatusAnswered, true, start, start.Add(time.Minute))
+	if err := e.st.Ledger().InsertCDR(ctx, cdr); err == nil {
+		t.Fatal("the CDR was written, want its delivery refused")
+	}
+	e.filed(t, "the CDR rolled back", flying.CallID, flying.Number, noLead, "")
 }
 
 // The stored callback is what the event stream sends when its last attempt

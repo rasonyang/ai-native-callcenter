@@ -25,10 +25,11 @@ type LeadJudgeStore struct {
 	q    *queries.Queries
 	// instanceID is the owner whose owed judgements the scan requests.
 	instanceID string
+	onFiled    func(Callback)
 }
 
 func (s *Store) LeadJudgements() *LeadJudgeStore {
-	return &LeadJudgeStore{pool: s.Pool, q: s.Queries, instanceID: s.InstanceID}
+	return &LeadJudgeStore{pool: s.Pool, q: s.Queries, instanceID: s.InstanceID, onFiled: s.OnCallbackFiled}
 }
 
 // LeadJudgement is one owed (or settled) judgement and what it reads besides
@@ -148,6 +149,7 @@ func (j *LeadJudgeStore) ApplyLeadVerdict(ctx context.Context, callID uuid.UUID,
 		(cause != "" && !cause.IsValid()) {
 		return "", false, fmt.Errorf("campaign: cause %q does not go with verdict %q (NOT_JUDGED takes one cause, no other verdict any)", cause, verdict)
 	}
+	var filed *Callback
 	err = txFor(ctx, j.pool, func(q *queries.Queries) error {
 		att, err := q.LockAttemptByCall(ctx, callID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -177,7 +179,7 @@ func (j *LeadJudgeStore) ApplyLeadVerdict(ctx context.Context, callID uuid.UUID,
 		if err != nil {
 			return fmt.Errorf("settle the verdict: %w", err)
 		}
-		if err := settleJudgedLead(ctx, q, row, declared); err != nil {
+		if filed, err = settleJudgedLead(ctx, q, row, declared); err != nil {
 			return err
 		}
 		if err := releaseJudgedDeliveries(ctx, q, row); err != nil {
@@ -189,6 +191,7 @@ func (j *LeadJudgeStore) ApplyLeadVerdict(ctx context.Context, callID uuid.UUID,
 	if err != nil {
 		return "", false, err
 	}
+	announceFiled(j.onFiled, filed)
 	return lead, applied, nil
 }
 
@@ -205,6 +208,7 @@ func (j *LeadJudgeStore) ExpireLeadJudgements(ctx context.Context, limit int) ([
 	var settled []uuid.UUID
 	for _, callID := range ids {
 		var ok bool
+		var filed *Callback
 		err := txFor(ctx, j.pool, func(q *queries.Queries) error {
 			row, err := q.ExpireLeadJudgement(ctx, callID)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -215,11 +219,13 @@ func (j *LeadJudgeStore) ExpireLeadJudgements(ctx context.Context, limit int) ([
 				return fmt.Errorf("expire the judgement: %w", err)
 			}
 			ok = true
-			return settleJudgedLead(ctx, q, row, campaign.LeadIntent(deref(row.DeclaredLeadIntent)))
+			filed, err = settleJudgedLead(ctx, q, row, campaign.LeadIntent(deref(row.DeclaredLeadIntent)))
+			return err
 		})
 		if err != nil {
 			return settled, err
 		}
+		announceFiled(j.onFiled, filed)
 		if ok {
 			settled = append(settled, callID)
 		}
@@ -231,8 +237,9 @@ func (j *LeadJudgeStore) ExpireLeadJudgements(ctx context.Context, limit int) ([
 // caller's transaction: the contact's lead when it moved and this attempt is
 // still the contact's latest, and the callback leadSideEffects held back while
 // the judgement was owed, if the campaign calls the final lead back. Retry and
-// redial state are not recomputed: the call was answered.
-func settleJudgedLead(ctx context.Context, q *queries.Queries, row queries.CampaignAttempt, declared campaign.LeadIntent) error {
+// redial state are not recomputed: the call was answered. The callback comes
+// back for the caller to announce once its transaction holds.
+func settleJudgedLead(ctx context.Context, q *queries.Queries, row queries.CampaignAttempt, declared campaign.LeadIntent) (*Callback, error) {
 	lead := campaign.LeadIntent(deref(row.LeadIntent))
 	if lead == "" {
 		// A call that declared none holds no lead; its contact's lead is not
@@ -243,19 +250,19 @@ func settleJudgedLead(ctx context.Context, q *queries.Queries, row queries.Campa
 		if _, err := q.SetContactLeadOfAttempt(ctx, queries.SetContactLeadOfAttemptParams{
 			ID: row.CampaignContactID, LeadIntent: textPtr(string(lead)), AttemptID: row.ID,
 		}); err != nil {
-			return fmt.Errorf("move the contact's lead: %w", err)
+			return nil, fmt.Errorf("move the contact's lead: %w", err)
 		}
 	}
 	if !isInterest(lead) {
-		return nil
+		return nil, nil
 	}
 	camRow, err := q.GetCampaign(ctx, row.CampaignID)
 	if err != nil {
-		return fmt.Errorf("get campaign: %w", err)
+		return nil, fmt.Errorf("get campaign: %w", err)
 	}
 	cam, err := campaignOfGet(camRow)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return leadSideEffects(ctx, q, row, cam, lead)
 }

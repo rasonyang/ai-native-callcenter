@@ -341,10 +341,11 @@ func (q *Queries) GetAttemptByCall(ctx context.Context, callID uuid.UUID) (Campa
 	return i, err
 }
 
-const insertCallbackForCall = `-- name: InsertCallbackForCall :execrows
+const insertCallbackForCall = `-- name: InsertCallbackForCall :one
 INSERT INTO callbacks (id, call_id, queue_id, phone_number, message, lead_intent)
 SELECT $1, $6::uuid, $2, $3, $4, $5
 WHERE NOT EXISTS (SELECT 1 FROM callbacks WHERE call_id = $6::uuid)
+RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name, lead_intent
 `
 
 type InsertCallbackForCallParams struct {
@@ -357,9 +358,9 @@ type InsertCallbackForCallParams struct {
 }
 
 // The follow-up of a lead the campaign calls back. One per call: a revised CDR
-// runs the finish again and must not file a second.
-func (q *Queries) InsertCallbackForCall(ctx context.Context, arg InsertCallbackForCallParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertCallbackForCall,
+// runs the finish again and must not file a second, and then no row comes back.
+func (q *Queries) InsertCallbackForCall(ctx context.Context, arg InsertCallbackForCallParams) (Callback, error) {
+	row := q.db.QueryRow(ctx, insertCallbackForCall,
 		arg.ID,
 		arg.QueueID,
 		arg.PhoneNumber,
@@ -367,10 +368,24 @@ func (q *Queries) InsertCallbackForCall(ctx context.Context, arg InsertCallbackF
 		arg.LeadIntent,
 		arg.CallID,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i Callback
+	err := row.Scan(
+		&i.ID,
+		&i.CallID,
+		&i.QueueID,
+		&i.PhoneNumber,
+		&i.Message,
+		&i.Status,
+		&i.CreatedAt,
+		&i.HandledBy,
+		&i.HandledAt,
+		&i.LastAttemptCallID,
+		&i.LastAttemptAt,
+		&i.LastAttemptStatus,
+		&i.CallerName,
+		&i.LeadIntent,
+	)
+	return i, err
 }
 
 const insertCampaignAttempt = `-- name: InsertCampaignAttempt :one
