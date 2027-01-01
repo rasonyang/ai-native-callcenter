@@ -18,10 +18,11 @@ import (
 // closingTailAck of the closing line. They are heard out before the call ends.
 
 const (
-	framesPerSecond = 50
-	heardOutLog     = "hearing them out before the call ends"
-	noRequestLog    = "made no do-not-call request; running the armed action now"
-	requestAnswer   = "Okay, we won't call you again."
+	framesPerSecond  = 50
+	heardOutLog      = "hearing them out before the call ends"
+	noRequestLog     = "over the last of the closing line; running the armed action now"
+	stillSpeakingLog = "has said more since; hearing them out further"
+	requestAnswer    = "Okay, we won't call you again."
 	// answerFrames is the length of requestAnswer.
 	answerFrames = framesPerSecond
 )
@@ -57,11 +58,12 @@ func tailFlow(t *testing.T, isDeclared bool) string {
 // of line frames generated and left frames of it still to play.
 func closingTailOn(t *testing.T, opts leadRigOptions, line, left int) *tailCall {
 	t.Helper()
-	return closingTailAfter(t, opts, "I don't need it.", line, left)
+	return closingTailAfter(t, opts, "I don't need it.", nil, line, left)
 }
 
-// closingTailAfter is closingTailOn for a call that words have closed.
-func closingTailAfter(t *testing.T, opts leadRigOptions, words string, line, left int) *tailCall {
+// closingTailAfter is closingTailOn for a call that words have closed; before,
+// when set, runs ahead of the line's turn.
+func closingTailAfter(t *testing.T, opts leadRigOptions, words string, before func(*leadRig), line, left int) *tailCall {
 	t.Helper()
 	opts.lang = "en"
 	if opts.flow == "" {
@@ -78,6 +80,9 @@ func closingTailAfter(t *testing.T, opts leadRigOptions, words string, line, lef
 		c.frameBytes = media.FrameSamples // it speaks the leg's own G.711
 	}
 	r.leg.manual()
+	if before != nil {
+		before(r)
+	}
 	r.started()
 	c.audio(line)
 	c.saysWords(cutLine)
@@ -102,8 +107,13 @@ func (c *tailCall) cutsIn(t *testing.T) {
 	waitLong(t, "the customer to be heard out", func() bool { return c.logs.count(heardOutLog) == 1 })
 }
 
+// audio is frames of the model's speech, in pieces as an engine sends it: each
+// call's buffers grow to the largest piece, and a run keeps many calls.
 func (c *tailCall) audio(frames int) {
-	c.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, c.frameBytes*frames)})
+	const piece = 5
+	for ; frames > 0; frames -= piece {
+		c.send(provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, c.frameBytes*min(frames, piece))})
+	}
 }
 
 func (c *tailCall) saysWords(text string) {
@@ -282,7 +292,7 @@ func TestTheRequestReplacesAnyLeadOfTheClosingPhase(t *testing.T) {
 		spec := strings.Replace(tailFlow(t, true), `{"intent": "NONE"}`, `{"intent": "`+lead+`"}`, 1)
 		for name, route := range closingRequestRoutes {
 			t.Run(lead+"/a request through "+name, func(t *testing.T) {
-				c := closingTailAfter(t, leadRigOptions{flow: spec}, words, 125, 25)
+				c := closingTailAfter(t, leadRigOptions{flow: spec}, words, nil, 125, 25)
 				c.cutsIn(t)
 				c.asksNotToBeCalled(t, route[0], route[1])
 				c.answersTheRequest(t)
@@ -290,7 +300,7 @@ func TestTheRequestReplacesAnyLeadOfTheClosingPhase(t *testing.T) {
 			})
 		}
 		t.Run(lead+"/a goodbye", func(t *testing.T) {
-			c := closingTailAfter(t, leadRigOptions{flow: spec}, words, 125, 25)
+			c := closingTailAfter(t, leadRigOptions{flow: spec}, words, nil, 125, 25)
 			c.cutsIn(t)
 			c.says("u2", "Okay, bye.")
 			c.started()
@@ -620,18 +630,43 @@ func TestTheLastOfTheLineEndsOtherCallsAtOnce(t *testing.T) {
 	})
 }
 
+// heldTail is a call on an engine whose client holds speech, the customer's
+// utterances items held when the line has played out. before is closingTailAfter's.
+func heldTail(t *testing.T, before func(*leadRig), items ...string) *tailCall {
+	t.Helper()
+	c := closingTailAfter(t, leadRigOptions{profile: provider.OpenAIProfile()}, "I don't need it.", before, 125, 25)
+	c.holdsSpeech(t, items...)
+	c.leg.play(25)
+	waitLong(t, "the customer to be heard out", func() bool { return c.logs.count(heardOutLog) == 1 })
+	return c
+}
+
+// holdsSpeech has the customer say items under the line. Their words decide,
+// not the hold's own clock, which a busy machine could reach first.
+func (c *tailCall) holdsSpeech(t *testing.T, items ...string) {
+	t.Helper()
+	c.session.holdAfter = func(time.Duration, func()) func() bool { return func() bool { return true } }
+	c.sentAtCut = len(c.leg.sentFrames())
+	for _, item := range items {
+		c.speechStarted(item)
+	}
+	waitLong(t, "the speech to be held", func() bool {
+		c.session.bc.mu.Lock()
+		defer c.session.bc.mu.Unlock()
+		held := 0
+		for _, u := range c.session.bc.utterances {
+			if u.state == utteranceHeld {
+				held++
+			}
+		}
+		return held == len(items)
+	})
+}
+
 // On an engine whose client holds speech the line plays out under the customer
 // (openai): they are heard out from there.
 func TestHeldSpeechOverTheLastOfTheLineIsHeardOut(t *testing.T) {
-	start := func(t *testing.T) *tailCall {
-		c := closingTailOn(t, leadRigOptions{profile: provider.OpenAIProfile()}, 125, 25)
-		c.sentAtCut = len(c.leg.sentFrames())
-		c.speechStarted("u2")
-		waitLong(t, "the speech to be held", c.session.isHoldingSpeech)
-		c.leg.play(25)
-		waitLong(t, "the customer to be heard out", func() bool { return c.logs.count(heardOutLog) == 1 })
-		return c
-	}
+	start := func(t *testing.T) *tailCall { return heldTail(t, nil, "u2") }
 	t.Run("a request", func(t *testing.T) {
 		c := start(t)
 		c.asksNotToBeCalled(t, "classify", `{"value":"stop"}`)
@@ -659,4 +694,214 @@ func TestHeldSpeechOverTheLastOfTheLineIsHeardOut(t *testing.T) {
 		c.answersTheRequest(t)
 		c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
 	})
+}
+
+// A response the provider's watchdog gave up answered nothing: the provider's
+// next one is waited for, inside the same cap.
+func TestAnAbandonedResponseIsNotTheEndOfTheWait(t *testing.T) {
+	abandoned := provider.Event{Type: provider.EventTypeResponseDone, IsAbandoned: true}
+	t.Run("the next one reports the request", func(t *testing.T) {
+		c := cutTail(t, 125, 25)
+		due := c.cut.capDue()
+		c.says("u2", "Don't call me again.")
+		c.started()
+		c.send(abandoned)
+		c.started()
+		c.call("fc_2", "classify", `{"value":"stop"}`)
+		c.ended()
+		c.slowResult(t, 2)
+		if got := c.cut.capDue(); !got.Equal(due) {
+			t.Errorf("the abandoned response moved the cap by %v", got.Sub(due))
+		}
+		c.answersTheRequest(t)
+		c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
+	})
+	t.Run("the next one reports none", func(t *testing.T) {
+		c := cutTail(t, 125, 25)
+		c.says("u2", "Okay, bye.")
+		c.started()
+		c.send(abandoned)
+		c.started()
+		c.ended()
+		c.assertEnded(t, 0, "NONE")
+	})
+	t.Run("none follows", func(t *testing.T) {
+		c := closingTailOn(t, leadRigOptions{}, 125, 25)
+		c.setCap(time.Second)
+		c.cutsIn(t)
+		c.says("u2", "Don't call me again.")
+		c.started()
+		c.send(abandoned)
+		c.assertEnded(t, 0, "NONE")
+		if c.logs.count("heard out to the cap") != 1 {
+			t.Errorf("the cap did not end the call:\n%s", c.logs.String())
+		}
+	})
+}
+
+// A tool call that was refused, or whose lead was not saved, is answered, and
+// the model's next response may report the request after all.
+func TestARefusedToolCallIsNotTheEndOfTheWait(t *testing.T) {
+	refused := map[string][2]string{
+		"a value the tool does not know": {"classify", `{"value":"do_not_call"}`},
+		"a lead that was not saved":      closingRequestRoutes["record_lead"],
+	}
+	for name, first := range refused {
+		start := func(t *testing.T) *tailCall {
+			c := cutTail(t, 125, 25)
+			if first[0] == flow.ToolRecordLead {
+				c.leads.failNext()
+			}
+			c.says("u2", "Don't call me again.")
+			c.started()
+			c.call("fc_2", first[0], first[1])
+			c.ended()
+			if out := c.slowResult(t, 2); flow.IsToolOutputOK(out) {
+				t.Fatalf("the tool's answer = %s, want a refusal", out)
+			}
+			return c
+		}
+		t.Run(name+"/then the request", func(t *testing.T) {
+			c := start(t)
+			c.started()
+			c.call("fc_3", "classify", `{"value":"stop"}`)
+			c.ended()
+			c.slowResult(t, 3)
+			c.answersTheRequest(t)
+			c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
+		})
+		t.Run(name+"/then no request", func(t *testing.T) {
+			c := start(t)
+			c.started()
+			c.audio(20)
+			c.saysWords("Goodbye.")
+			c.ended()
+			c.assertEnded(t, 0, "NONE")
+		})
+	}
+	t.Run("a hangup the closing phase does not list", func(t *testing.T) {
+		c := closingTailOn(t, leadRigOptions{flow: closingRequestFlow}, 125, 25)
+		c.cutsIn(t)
+		c.says("u2", "Okay, bye.")
+		c.started()
+		c.call("fc_2", flow.ToolHangup, goodbyeHangup)
+		c.ended()
+		c.assertEnded(t, 0, "NONE")
+		if c.logs.count("tool refused by the current phase") != 1 {
+			t.Errorf("the hangup was not refused:\n%s", c.logs.String())
+		}
+	})
+	t.Run("a hangup beside it", func(t *testing.T) {
+		c := cutTail(t, 125, 25)
+		c.says("u2", "Don't call me again.")
+		c.started()
+		c.call("fc_2", "classify", `{"value":"do_not_call"}`)
+		c.call("fc_3", flow.ToolHangup, goodbyeHangup)
+		c.ended()
+		c.slowResult(t, 3)
+		c.started()
+		c.call("fc_4", "classify", `{"value":"stop"}`)
+		c.ended()
+		c.slowResult(t, 4)
+		c.answersTheRequest(t)
+		c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
+	})
+}
+
+// An acknowledgement after the customer's words settles nothing about them:
+// the response to the words does, before the acknowledgement or after it.
+func TestAnAcknowledgementAfterTheWordsLeavesThemToBeAnswered(t *testing.T) {
+	t.Run("a request", func(t *testing.T) {
+		c := heldTail(t, nil, "u2", "u3")
+		c.says("u2", "Don't call me again.")
+		c.says("u3", "okay")
+		waitLong(t, "the acknowledgement to be declined", func() bool { return c.session.isDeclinedForTest("u3") })
+		c.started()
+		c.call("fc_2", "classify", `{"value":"stop"}`)
+		c.ended()
+		c.slowResult(t, 2)
+		c.answersTheRequest(t)
+		c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
+	})
+	t.Run("no request", func(t *testing.T) {
+		c := heldTail(t, nil, "u2", "u3")
+		c.says("u2", "I have one already.")
+		c.says("u3", "okay")
+		waitLong(t, "the acknowledgement to be declined", func() bool { return c.session.isDeclinedForTest("u3") })
+		c.started()
+		c.ended()
+		c.assertEnded(t, 0, "NONE")
+	})
+	t.Run("declined once the words are answered", func(t *testing.T) {
+		c := heldTail(t, nil, "u2", "u3")
+		c.says("u2", "I have one already.")
+		c.started()
+		c.ended()
+		waitLong(t, "the response to be judged", func() bool { return c.logs.count(stillSpeakingLog) == 1 })
+		if c.isFinished() {
+			t.Fatal("the call ended while the customer was speaking")
+		}
+		c.says("u3", "okay")
+		c.assertEnded(t, 0, "NONE")
+	})
+}
+
+// Speech that never got a final transcript, before the line, says nothing of
+// whether the customer is speaking now.
+func TestAnEarlierUtteranceWithNoTranscriptDoesNotHoldTheCall(t *testing.T) {
+	failed := func(r *leadRig) { r.callerSpoke("failed") }
+	t.Run("an engine that cuts by itself", func(t *testing.T) {
+		c := closingTailAfter(t, leadRigOptions{}, "I don't need it.", failed, 125, 25)
+		c.cutsIn(t)
+		c.says("u2", "mm-hm")
+		c.assertEnded(t, 0, "NONE")
+		if c.logs.count("was only an acknowledgement") != 1 {
+			t.Errorf("the call did not end on the acknowledgement:\n%s", c.logs.String())
+		}
+	})
+	t.Run("an engine whose client holds speech", func(t *testing.T) {
+		c := heldTail(t, failed, "u2")
+		c.says("u2", "mm-hm")
+		c.assertEnded(t, 0, "NONE")
+		if c.logs.count("were only an acknowledgement; running the armed action now") != 1 {
+			t.Errorf("the call did not end on the acknowledgement:\n%s", c.logs.String())
+		}
+	})
+}
+
+// Words held under the line whose transcript comes as its last frame leaves the
+// queue have the floor by the line's playback end, and are heard out all the same.
+func TestWordsKnownAsTheLineEndsAreHeardOut(t *testing.T) {
+	c := closingTailOn(t, leadRigOptions{profile: provider.OpenAIProfile()}, 125, 25)
+	c.holdsSpeech(t, "u2")
+	c.speechStopped("u2")
+	c.leg.play(25)
+	c.final("u2", "Don't call me again.")
+	waitLong(t, "the customer to be heard out", func() bool { return c.logs.count(heardOutLog) == 1 })
+	c.started()
+	c.call("fc_2", "classify", `{"value":"stop"}`)
+	c.ended()
+	c.slowResult(t, 2)
+	c.answersTheRequest(t)
+	c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
+}
+
+// On an engine that cuts by itself, speech that did not cut the line (the
+// barge-in guard ignored it) does not hold the call when the line has played.
+func TestSpeechThatDidNotCutTheLineDoesNotHoldTheCall(t *testing.T) {
+	c := closingTailOn(t, leadRigOptions{}, 125, 25)
+	c.session.noteCallerStarted("u2")
+	c.sentAtCut = len(c.leg.sentFrames())
+	c.leg.play(25)
+	c.assertEnded(t, 0, "NONE")
+	if c.logs.count(heardOutLog) != 0 {
+		t.Errorf("the customer was heard out:\n%s", c.logs.String())
+	}
+}
+
+func (s *Session) isDeclinedForTest(item string) bool {
+	s.ct.mu.Lock()
+	defer s.ct.mu.Unlock()
+	u := s.ct.byID(item)
+	return u != nil && u.isDeclined
 }

@@ -233,6 +233,15 @@ type Event struct {
 	isOpeningCallRefused bool
 	isOpeningDropped     bool
 
+	// isAbandoned, on a TURN_DONE, says the provider's watchdog gave the
+	// response up (provider.Event.IsAbandoned): it answered nothing.
+	isAbandoned bool
+
+	// ackTurn is the caller utterance that was the acknowledgement, on the cut
+	// given to Config.OnCutAcknowledged; nil when the engine reported no speech
+	// for it.
+	ackTurn *callerTurn
+
 	// isUnheard, on a final BOT_SAID and on a
 	// TURN_DONE, says the caller heard none of the turn: no audible frame of it
 	// was played (unheard_turn.go, #754). The words stay in the transcript and
@@ -2756,33 +2765,13 @@ func (s *Session) isAwaitingCallerWords(finalsRead int64) bool {
 	return isUnfinished || s.callerFinals.Load() > finalsRead
 }
 
-// hasCallerSpokenSince reports whether the caller has begun to speak since the
-// utterance answered, the one a turn answers: that turn is not the answer to
-// all they have said.
-func (s *Session) hasCallerSpokenSince(answered *callerTurn) bool {
+// hasWordsAfter reports whether the caller has begun an utterance after the
+// one numbered seq (callerTurn.seq) that a response is still to answer: one the
+// session has not declined as an acknowledgement.
+func (s *Session) hasWordsAfter(seq int) bool {
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
-	return len(s.ct.list) > 0 && s.ct.list[len(s.ct.list)-1] != answered
-}
-
-// utterancesWithoutFinal is how many recent utterances have no final transcript
-// yet.
-func (s *Session) utterancesWithoutFinal() (n int) {
-	s.ct.mu.Lock()
-	defer s.ct.mu.Unlock()
-	for _, t := range s.ct.list {
-		if !t.isFinal {
-			n++
-		}
-	}
-	return n
-}
-
-// isHoldingSpeech reports whether an utterance is held, its words not known yet.
-func (s *Session) isHoldingSpeech() bool {
-	s.bc.mu.Lock()
-	defer s.bc.mu.Unlock()
-	return slices.ContainsFunc(s.bc.utterances, func(u *utterance) bool { return u.state == utteranceHeld })
+	return slices.ContainsFunc(s.ct.list, func(t *callerTurn) bool { return t.seq > seq && !t.isDeclined })
 }
 
 // isTurnGenerating reports whether a turn is being made or has been asked for
@@ -2888,7 +2877,7 @@ func (s *Session) endResponse(isAbandoned bool) {
 		isPhaseLine: marker.isPhaseLine, isCallerActed: isCallerActed, isTextCut: isTextCut,
 		isLineReasked:     isLineReasked,
 		isOpeningUnplayed: isOpeningUnplayed, isOpeningCallRefused: isOpeningCallRefused,
-		isOpeningDropped: isOpeningDropped, isUnheard: isUnheard,
+		isOpeningDropped: isOpeningDropped, isUnheard: isUnheard, isAbandoned: isAbandoned,
 		answered: s.callerTurnAnswered(), soFar: responseSoFar{text: words}})
 	select {
 	case s.playbackDone <- marker:

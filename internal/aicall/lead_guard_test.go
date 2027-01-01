@@ -65,6 +65,14 @@ const leadGuardLine = "a tool that would record the customer's interest was judg
 type guardLeads struct {
 	mu     sync.Mutex
 	writes []flow.LeadRequest
+	// isFailing makes the next write fail (failNext).
+	isFailing bool
+}
+
+func (l *guardLeads) failNext() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.isFailing = true
 }
 
 func (l *guardLeads) SetLead(ctx context.Context, _ uuid.UUID, intent campaign.LeadIntent, notes string) (bool, error) {
@@ -75,6 +83,10 @@ func (l *guardLeads) SetLead(ctx context.Context, _ uuid.UUID, intent campaign.L
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.isFailing {
+		l.isFailing = false
+		return false, errors.New("the database is away")
+	}
 	l.writes = append(l.writes, flow.LeadRequest{Intent: string(intent), Notes: notes})
 	return true, nil
 }

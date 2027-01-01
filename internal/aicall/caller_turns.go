@@ -407,6 +407,17 @@ func (s *Session) noteCallerFinal(itemID, text string, isDeclined bool) *assista
 	return hit
 }
 
+// callerTurnOfFinal is the utterance a final transcript not recorded yet
+// belongs to, matched as noteCallerFinal matches it; nil for none.
+func (s *Session) callerTurnOfFinal(itemID string) *callerTurn {
+	s.ct.mu.Lock()
+	defer s.ct.mu.Unlock()
+	if t := s.ct.byID(itemID); t != nil {
+		return t
+	}
+	return s.ct.oldest(func(t *callerTurn) bool { return !t.isFinal })
+}
+
 // answeredCallerTurnLocked is the utterance a response starting now answers
 // (see the top of this file), nil when the caller has said nothing it could.
 // The caller holds mu.
