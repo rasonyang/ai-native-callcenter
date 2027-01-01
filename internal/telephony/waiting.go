@@ -96,7 +96,8 @@ func NewWaitingLine() *WaitingLine {
 // resume is moved up to it: nobody leaves before they are back. Any other event is
 // returned as it is. known is the passages of the event's stay as the call knows
 // them: an end in the second of a resume belongs to the resumed passage when the
-// one directly before it is over already (isSinceResume).
+// one directly before it is over already, or the end's joined time is the resume's
+// (isSinceResume).
 func (w *WaitingLine) placeResumed(ev SwitchEvent, known []stayPassage) SwitchEvent {
 	if ev.QueueStayID == "" {
 		return ev
@@ -149,7 +150,8 @@ type stayPassage struct {
 // isSinceResume reports whether a queue event happened after the member's resume
 // at at. An end has only whole seconds, so one in the second of the resume may be
 // of the passage before it. When the call knows that passage (known), the end is of
-// the resumed one exactly when it is over already. Otherwise only a wait that was
+// the resumed one when it is over already, or when the end has the joined time of
+// the resume and not of that passage (whose own end was never heard). Otherwise only a wait that was
 // given up can be resumed, and the end of such a wait has the time its own passage
 // began, which tells. An end in an earlier second is never of the resumed passage.
 func (ev SwitchEvent) isSinceResume(at time.Time, known []stayPassage) bool {
@@ -167,7 +169,9 @@ func (ev SwitchEvent) isSinceResume(at time.Time, known []stayPassage) bool {
 		}
 	}
 	if before != nil {
-		return before.IsOver
+		// The end of a wait that was never heard over can only be the resumed one's,
+	// when its joined time is that of the resume and not of the passage before.
+	return before.IsOver || sameJoin(ev.JoinedAt, at) && !sameJoin(ev.JoinedAt, before.JoinedAt)
 	}
 	return sameJoin(ev.JoinedAt, at)
 }
