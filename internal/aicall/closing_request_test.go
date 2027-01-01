@@ -46,7 +46,12 @@ const closingRequestFlow = `{
 // the model about to say the closing line.
 func closingRequestRig(t *testing.T) (*leadRig, *cutRig) {
 	t.Helper()
-	r := newLeadRig(t, leadRigOptions{flow: closingRequestFlow, lang: "en"})
+	return closingRequestRigOn(t, closingRequestFlow)
+}
+
+func closingRequestRigOn(t *testing.T, flowJSON string) (*leadRig, *cutRig) {
+	t.Helper()
+	r := newLeadRig(t, leadRigOptions{flow: flowJSON, lang: "en"})
 	r.actions.mu.Lock()
 	r.actions.graceCap = time.Minute
 	r.actions.mu.Unlock()
@@ -65,10 +70,17 @@ func closingRequestRig(t *testing.T) (*leadRig, *cutRig) {
 }
 
 // slowResult is result with the bound of waitLong: the answer can take seconds
-// on a busy machine.
+// on a busy machine. It also waits until the session has noted that the answer
+// asks for a turn, which comes after the send: the fake would otherwise finish
+// that turn first.
 func (r *leadRig) slowResult(t *testing.T, n int) string {
 	t.Helper()
 	waitLong(t, "the tool call to be answered", func() bool { return len(r.model.recordedToolResults()) >= n })
+	waitLong(t, "the answer's turn to be noted", func() bool {
+		r.session.mu.Lock()
+		defer r.session.mu.Unlock()
+		return !r.session.turnOwedUntil.IsZero()
+	})
 	return r.result(t, n)
 }
 
@@ -160,6 +172,72 @@ func TestADoNotCallRequestOverTheClosingLineIsRecorded(t *testing.T) {
 			cut.say(shortLineFrames, 0, cutLine)
 			r.assertEndedOnTheLine(t, "NONE", "DO_NOT_CALL")
 		})
+	}
+}
+
+// The caller cut the line to ask it, and the model's answer to the request is
+// the last thing they hear: the line is not asked for after it. In both, the
+// request comes in a response with no audio of its own, as on qwen.
+func TestTheClosingLineIsNotSaidAgainAfterADoNotCallRequestOverIt(t *testing.T) {
+	cuts := map[string]func(t *testing.T, r *leadRig, cut *cutRig){
+		"finished": func(t *testing.T, r *leadRig, cut *cutRig) {
+			cut.lineTurn(t, shortLineFrames, shortLineFrames, cutLine)
+			cut.interrupt(t, shortLineFrames*2/3, 1)
+		},
+		"still generated": func(t *testing.T, r *leadRig, cut *cutRig) {
+			cut.generating(t, shortLineFrames/3, generatingTail)
+			cut.cutFrom(t, true, 1)
+			r.leg.holdFrames(0)
+		},
+	}
+	for when, cutIn := range cuts {
+		for name, route := range closingRequestRoutes {
+			t.Run(when+"/"+name, func(t *testing.T) {
+				r, cut := closingRequestRig(t)
+				cutIn(t, r, cut)
+				r.asksNotToBeCalled(t, route[0], route[1])
+				cut.say(1, 0, "Okay, we won't bother you again.")
+				r.assertEndedOnTheLine(t, "NONE", "DO_NOT_CALL")
+			})
+		}
+	}
+}
+
+// A line the caller has not cut is still owed after the request: an answer that
+// is not the line is followed by it.
+func TestADoNotCallRequestBeforeTheClosingLineLeavesTheLineOwed(t *testing.T) {
+	r, cut := closingRequestRig(t)
+	r.started()
+	r.send(provider.Event{Type: provider.EventTypeInterrupted, InterruptedBy: provider.InterruptReasonSpeech})
+	r.speechStarted("u2")
+	r.asksNotToBeCalled(t, "classify", `{"value":"stop"}`)
+	cut.say(1, 0, "Okay, we won't bother you again.")
+	waitLong(t, "the line to be asked for", func() bool { return len(r.model.spokenLines()) == 1 })
+	if r.isFinished() {
+		t.Error("the call ended before the line was said")
+	}
+}
+
+// Any other lead recorded over the cut line leaves the line owed, as before.
+func TestAnotherLeadOverTheClosingLineLeavesTheLineOwed(t *testing.T) {
+	flowJSON := strings.Replace(closingRequestFlow, `"isTerminal": true,
+			"lead": {"intent": "NONE"}}`, `"isTerminal": true}`, 1)
+	if flowJSON == closingRequestFlow {
+		t.Fatal("the closing phase still declares a lead")
+	}
+	r, cut := closingRequestRigOn(t, flowJSON)
+	cut.lineTurn(t, shortLineFrames, shortLineFrames, cutLine)
+	cut.interrupt(t, shortLineFrames*2/3, 1)
+	r.speechStopped("u2")
+	r.final("u2", "It was too dear.")
+	r.started()
+	r.call("fc_2", flow.ToolRecordLead, `{"intent":"LOW","notes":"Too dear."}`)
+	r.ended()
+	r.slowResult(t, 2)
+	cut.say(1, 0, "I understand.")
+	waitLong(t, "the line to be asked for", func() bool { return len(r.model.spokenLines()) == 1 })
+	if r.isFinished() {
+		t.Error("the call ended before the line was said again")
 	}
 }
 
