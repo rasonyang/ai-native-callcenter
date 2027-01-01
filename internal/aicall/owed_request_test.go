@@ -124,8 +124,9 @@ func (r *leadRig) logLines(part string) (lines []string) {
 
 // assertOwedLogs checks what an operator reads: one WARN when the request became
 // owed, then either one INFO when it was stored or one ERROR when it was given
-// up, each with the call id, never the notes, and no word of it having been
-// recorded before it was.
+// up, never the notes, and no word of it having been recorded before it was.
+// That each has the call id is seen where runCall makes the logger
+// (TestTheLastTryComesBeforeTheCallsRecord).
 func (r *leadRig) assertOwedLogs(t *testing.T, isStored bool) {
 	t.Helper()
 	log := r.logs.String()
@@ -141,9 +142,8 @@ func (r *leadRig) assertOwedLogs(t *testing.T, isStored bool) {
 	}
 	for level, parts := range want {
 		lines := r.logLines(parts[0])
-		if len(lines) != 1 || !strings.Contains(lines[0], "level="+level) ||
-			!strings.Contains(lines[0], "callId="+r.recorder.callID.String()) {
-			t.Errorf("lines with %q = %q, want one at %s with the call id", parts[0], lines, level)
+		if len(lines) != 1 || !strings.Contains(lines[0], "level="+level) {
+			t.Errorf("lines with %q = %q, want one at %s", parts[0], lines, level)
 		}
 	}
 	if strings.Contains(log, requestNotes) {
@@ -515,7 +515,7 @@ func TestALaterLeadAndAnOwedRequest(t *testing.T) {
 					wantErrors = 1
 				}
 				requestErrors := slices.DeleteFunc(r.logLines("level=ERROR"), func(l string) bool {
-					return !strings.Contains(l, requestRejectedLog) || !strings.Contains(l, "callId=")
+					return !strings.Contains(l, requestRejectedLog)
 				})
 				if len(requestErrors) != wantErrors {
 					t.Errorf("%d errors for the request, want %d:\n%s", len(requestErrors), wantErrors, r.logs.String())
@@ -579,6 +579,7 @@ func TestAHangupDuringTheFirstTryIsNotTheEndOfTheRequest(t *testing.T) {
 
 // journal is the order in which a call's last lead and its record are written.
 type journal struct {
+	isAway bool
 	*fakeLedger
 	mu     sync.Mutex
 	writes []string
@@ -602,11 +603,11 @@ func (j *journal) InsertCDR(ctx context.Context, cdr store.CDR) error {
 }
 
 // SetLead fails every do-not-call request but the last try, which is the one
-// with more time than a try during the call has.
+// with more time than a try during the call has, and that one too when isAway.
 func (j *journal) SetLead(ctx context.Context, _ uuid.UUID, intent campaign.LeadIntent, _ string) (bool, error) {
 	due, _ := ctx.Deadline()
 	isLast := ctx.Err() == nil && time.Until(due) > requestTryTimeout
-	if intent == campaign.LeadDoNotCall && !isLast {
+	if intent == campaign.LeadDoNotCall && (!isLast || j.isAway) {
 		return false, context.DeadlineExceeded
 	}
 	j.add(string(intent))
@@ -621,18 +622,23 @@ func TestTheLastTryComesBeforeTheCallsRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {
-		limit time.Duration
-		end   func(c *bookedCall)
+		limit  time.Duration
+		isAway bool
+		end    func(c *bookedCall)
 	}{
-		"the customer hangs up": {0, func(c *bookedCall) {
+		"the store never recovers": {0, true, func(c *bookedCall) {
 			c.request(1, flow.ToolRecordLead, `{"intent":"DO_NOT_CALL"}`)
 			c.peer.bye()
 		}},
-		"the closing line ends": {0, func(c *bookedCall) {
+		"the customer hangs up": {0, false, func(c *bookedCall) {
+			c.request(1, flow.ToolRecordLead, `{"intent":"DO_NOT_CALL"}`)
+			c.peer.bye()
+		}},
+		"the closing line ends": {0, false, func(c *bookedCall) {
 			c.request(1, "classify", `{"value":"stop"}`)
 			c.says("We will not call you again.")
 		}},
-		"the time limit": {time.Second, func(c *bookedCall) {
+		"the time limit": {time.Second, false, func(c *bookedCall) {
 			c.request(1, flow.ToolRecordLead, `{"intent":"DO_NOT_CALL"}`)
 			c.says(requestAnswer)
 			waitLong(c.t, "the closing line to be asked for", func() bool { return len(c.model.spokenLines()) == 1 })
@@ -641,7 +647,7 @@ func TestTheLastTryComesBeforeTheCallsRecord(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			j := &journal{fakeLedger: newFakeLedger()}
+			j := &journal{fakeLedger: newFakeLedger(), isAway: tc.isAway}
 			flowID := uuid.Must(uuid.NewV7())
 			c := newBookedCall(t, OrchestratorConfig{
 				Catalog: &fakeCatalog{dids: []catalog.DID{{ID: uuid.Must(uuid.NewV7()), Number: "95001",
@@ -650,14 +656,18 @@ func TestTheLastTryComesBeforeTheCallsRecord(t *testing.T) {
 			}, uuid.Must(uuid.NewV7()), "95001", "+8613800138000")
 			tc.end(c)
 			waitLong(t, "the call's record", func() bool { return len(j.rows()) == 1 })
-			if got, want := j.all(), []string{"DO_NOT_CALL", "CDR"}; !slices.Equal(got, want) {
+			want, settledLog := []string{"DO_NOT_CALL", "CDR"}, storedLaterLog
+			if tc.isAway {
+				want, settledLog = []string{"CDR"}, givenUpLog
+			}
+			if got := j.all(); !slices.Equal(got, want) {
 				t.Errorf("written: %v, want %v", got, want)
 			}
 			time.Sleep(requestRetryWait + 200*time.Millisecond)
-			if got := len(j.all()); got != 2 {
+			if got := len(j.all()); got != len(want) {
 				t.Errorf("%d writes, want none after the record", got)
 			}
-			for _, part := range []string{owedLog, storedLaterLog} {
+			for _, part := range []string{owedLog, settledLog} {
 				if n := c.logs.count(part); n != 1 {
 					t.Errorf("%d lines with %q, want one:\n%s", n, part, c.logs.String())
 				}

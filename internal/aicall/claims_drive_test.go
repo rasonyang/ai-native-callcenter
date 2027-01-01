@@ -184,8 +184,7 @@ func newClaimsHarnessModel(t *testing.T, profile provider.Profile, flowJSON, lan
 	h := &claimsHarness{session: session, leg: leg, model: model,
 		sw: &orderedSwitch{}, logs: &syncBuffer{}, queueID: uuid.Must(uuid.NewV7()),
 		done: make(chan struct{})}
-	h.recorder = newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
-	log := slog.New(slog.NewTextHandler(h.logs, nil)).With("callId", h.recorder.callID)
+	log := slog.New(slog.NewTextHandler(h.logs, nil))
 
 	o, err := NewOrchestrator(OrchestratorConfig{
 		Catalog: &fakeCatalog{queues: []catalog.Queue{
@@ -206,6 +205,7 @@ func newClaimsHarnessModel(t *testing.T, profile provider.Profile, flowJSON, lan
 		t.Fatalf("load flow: %v", err)
 	}
 	engine := flow.NewEngine(spec, lang, nil, log)
+	h.recorder = newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
 	h.actions = &callActions{orchestrator: o, session: session, log: log,
 		callerChannel: "chan-9", recorder: h.recorder, facts: testFacts()}
 	h.runtime = flow.NewRuntime(engine, h.actions, flow.NewBackend(backendURL), nil, log)
