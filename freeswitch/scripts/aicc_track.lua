@@ -56,12 +56,14 @@ if preserved == nil or preserved == "" then
       else
         preserved = "INBOUND"
       end
-    else
+    elseif (session:getVariable("dialed_user") or "") == "" then
       preserved = "OUTBOUND"
     end
   end
 end
-session:execute("export", "aicc_call_type_before=" .. preserved)
+if preserved ~= nil and preserved ~= "" then
+  session:execute("export", "aicc_call_type_before=" .. preserved)
+end
 
 local dsn = freeswitch.getGlobalVariable("aicc_lua_dsn")
 local dbh = dsn and dsn ~= "" and freeswitch.Dbh(dsn) or nil

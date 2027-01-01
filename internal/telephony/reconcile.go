@@ -546,7 +546,8 @@ func adoptedCallType(d dumped) (events.CallType, bool) {
 // routes to an extension, including an outside caller sent straight to a phone
 // and a customer sent on to one after being dialled. Live, the type is read at
 // CHANNEL_CREATE before that stamp; here the leg's own managed-phone mark
-// (aicc_extension) and direction tell the internal call from the other two.
+// (aicc_extension), direction, and the dialled number's marks (aicc_did,
+// aicc_destination) tell the internal call from the other two.
 func adoptedCallTypeOf(ev SwitchEvent) events.CallType {
 	switch events.CallType(ev.Raw.Variable(VarCallTypeBefore)) {
 	case events.CallTypeInbound, events.CallTypeOutbound, events.CallTypeInternal:
@@ -561,7 +562,10 @@ func adoptedCallTypeOf(ev SwitchEvent) events.CallType {
 	if ev.Direction == DirectionInbound {
 		return events.CallTypeInbound
 	}
-	return events.CallTypeOutbound
+	if ev.Raw.Variable("aicc_did") != "" || ev.Raw.Variable("aicc_destination") != "" {
+		return events.CallTypeOutbound
+	}
+	return events.CallTypeInternal
 }
 
 // AdoptLiveChannels asks the switch what it holds and brings the registry up

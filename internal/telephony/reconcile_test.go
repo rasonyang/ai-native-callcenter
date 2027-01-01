@@ -327,6 +327,44 @@ func TestAnAdoptedTransferredInternalLegKeepsItsPreservedType(t *testing.T) {
 			}
 		})
 	}
+	t.Run("without a preserved type", func(t *testing.T) {
+		t.Parallel()
+		callID := uuid.Must(uuid.NewV7())
+		callerID, calleeID := uuid.NewString(), uuid.NewString()
+		caller := map[string]string{
+			"Unique-ID": callerID, "Other-Leg-Unique-ID": calleeID,
+			"Call-Direction": "outbound", "Caller-Context": "aicc", "Answer-State": "answered",
+			"Caller-ANI": "1001", "Caller-Destination-Number": "1003",
+			"variable_aicc_call_id":        callID.String(),
+			"variable_dialed_user":         "1003",
+			"variable_aicc_parent_channel": callerID,
+			"variable_aicc_call_type":      string(events.CallTypeInternal),
+		}
+		callee := map[string]string{
+			"Unique-ID": calleeID, "Other-Leg-Unique-ID": callerID,
+			"Call-Direction": "outbound", "Caller-Context": "aicc", "Answer-State": "answered",
+			"Caller-ANI": "1001", "Caller-Destination-Number": "1003",
+			"variable_aicc_call_id":        callID.String(),
+			"variable_dialed_user":         "1003",
+			"variable_aicc_parent_channel": callerID,
+			"variable_aicc_call_type":      string(events.CallTypeInternal),
+		}
+		for _, calleeFirst := range []bool{false, true} {
+			dumps := []map[string]string{caller, callee}
+			if calleeFirst {
+				dumps = []map[string]string{callee, caller}
+			}
+			registry, _ := adoptDumpsWith(t, noAgents{}, "bridge", dumps...)
+			snap, err := registry.Snapshot(callID)
+			if err != nil {
+				t.Fatalf("snapshot: %v", err)
+			}
+			if snap.CallType != events.CallTypeInternal {
+				t.Errorf("calleeFirst=%v: adopted call type = %q, want INTERNAL",
+					calleeFirst, snap.CallType)
+			}
+		}
+	})
 }
 
 func originatorOf(t *testing.T, snap Snapshot) *PartySnapshot {

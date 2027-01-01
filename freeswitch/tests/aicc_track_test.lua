@@ -60,6 +60,10 @@ check("an inbound leg without an extension is INBOUND", set.aicc_call_type_befor
 set = run({ direction = "outbound" })
 check("an outbound leg without a stamp is OUTBOUND", set.aicc_call_type_before, "OUTBOUND")
 
+set, executed = run({ direction = "outbound", dialed_user = "1002" })
+check("an outbound leg with dialed_user exports nothing", set.aicc_call_type_before, nil)
+check("an outbound leg with dialed_user executes no export", executed, "")
+
 if failures > 0 then
   print(failures .. " failure(s)")
   os.exit(1)
