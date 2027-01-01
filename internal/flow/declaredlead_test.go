@@ -643,3 +643,392 @@ func TestTheLeadRefusalIsLoggedWithoutTheNotes(t *testing.T) {
 		t.Error("the notes reached the log")
 	}
 }
+
+//
+// A do-not-call request while the call is closing (#1234).
+//
+
+// The customer says they do not need it, and a second later asks not to be
+// called again: the first sentence has closed the call, and the second counts.
+func TestADoNotCallRequestAfterTheCallClosedIsRecorded(t *testing.T) {
+	t.Parallel()
+	actions := &fakeActions{}
+	r, _ := declaredLeadRuntime(t, actions, true, closingFlow(closing{lead: `{"intent": "NONE"}`}), LangEN, nil)
+	dispatchOK(t, r, "classify", `{"value": "no"}`)
+	dispatchOK(t, r, "classify", `{"value": "stop"}`)
+	wantLeads(t, actions.leads, LeadRequest{Intent: LeadNone}, LeadRequest{Intent: LeadDoNotCall, Notes: "Asked:"})
+	if r.Engine().NodeID() != "close" {
+		t.Errorf("node = %s, want the phase the call closed in", r.Engine().NodeID())
+	}
+}
+
+// closing is the shape of a closingFlow.
+type closing struct {
+	// lead is the closing phase's declaration as raw JSON, empty for none.
+	lead string
+	// isSilent leaves the closing phase without a line.
+	isSilent bool
+	// isFlowWide puts the tools in alwaysAllowedTools and their rules in
+	// global.transitions; otherwise both are the pitch's alone.
+	isFlowWide bool
+}
+
+// closingFlow closes in the phase "close" on a refusal, on a silence and at the
+// time limit. Its classification also leads to a phase per lead.
+func closingFlow(c closing) string {
+	rule := func(value, target string) string {
+		return `{"on": "TOOL_RESULT", "tool": "classify", "condition": {"slot": "answer", "op": "EQ", "value": "` +
+			value + `"}, "target": "` + target + `"}`
+	}
+	tools := `"classify", "words"`
+	rules := strings.Join([]string{rule("no", "close"), rule("yes", "close_high"), rule("later", "close_medium"),
+		rule("stop", "close_dnc"), rule("hm", "objection")}, ", ")
+	silence := `{"on": "NO_INPUT", "target": "close"}`
+	always, flowWide := "", ""
+	phaseTools, phaseRules := tools, rules+", "+silence
+	if c.isFlowWide {
+		always, flowWide = tools, rules
+		phaseTools, phaseRules = "", silence
+	}
+	announce, lead := `"announce": "Thank you. Goodbye.",`, ""
+	if c.isSilent {
+		announce = ""
+	}
+	if c.lead != "" {
+		lead = `, "lead": ` + c.lead
+	}
+	return `{
+		"id": "closing", "specVersion": "v2", "initialNode": "pitch",
+		"global": {"persona": "You call people.", "closingTarget": "close",
+			"fallbackTarget": "close", "maxTurns": 4,
+			"alwaysAllowedTools": [` + always + `], "transitions": [` + flowWide + `]},
+		"tools": {
+			"classify": {"kind": "slot", "slot": "answer", "description": "The answer.",
+				"enum": ["no", "yes", "later", "stop", "hm"]},
+			"words": {"kind": "slot", "slot": "words", "description": "Their words."}
+		},
+		"nodes": {
+			"pitch": {"instruction": "Make the offer.", "tools": [` + phaseTools + `], "transitions": [` + phaseRules + `]},
+			"objection": {"instruction": "Answer it.", "tools": [` + phaseTools + `], "transitions": [` + phaseRules + `],
+				"lead": {"intent": "LOW"}},
+			"close": {"instruction": "Close.", ` + announce + ` "isTerminal": true` + lead + `},
+			"close_high": {"instruction": "Close.", "announce": "Great. Goodbye.", "isTerminal": true, "lead": {"intent": "HIGH"}},
+			"close_medium": {"instruction": "Close.", "announce": "Later. Goodbye.", "isTerminal": true, "lead": {"intent": "MEDIUM"}},
+			"close_dnc": {"instruction": "Close.", "announce": "Never again. Goodbye.", "isTerminal": true,
+				"lead": {"intent": "DO_NOT_CALL", "notes": "Asked: {slots.words}"}}
+		}
+	}`
+}
+
+// Every way a call closes, into every kind of closing phase, and every way the
+// request is then reported: it is recorded once, the call stays where it is and
+// the tool answers ok with nothing more to say.
+func TestADoNotCallRequestCountsWhileTheCallIsClosing(t *testing.T) {
+	t.Parallel()
+	leads := map[string]string{"HIGH": LeadHigh, "MEDIUM": LeadMedium, "LOW": LeadLow, "NONE": LeadNone, "no lead": ""}
+	closes := map[string]func(t *testing.T, r *Runtime){
+		"a tool":  func(t *testing.T, r *Runtime) { dispatchOK(t, r, "classify", `{"value": "no"}`) },
+		"silence": func(t *testing.T, r *Runtime) { r.OnNoInput() },
+		"closingTarget": func(t *testing.T, r *Runtime) {
+			r.CloseAtSessionLimit()
+		},
+		"the turn limit": func(t *testing.T, r *Runtime) {
+			for range 4 { // the words before it are the fifth call
+				dispatchOK(t, r, "words", `{"value": "stop it"}`)
+			}
+		},
+	}
+	routes := map[string]struct {
+		isFlowWide bool
+		tool, args string
+		want       LeadRequest
+	}{
+		"a slot tool of the phase it closed from": {false, "classify", `{"value": "stop"}`,
+			LeadRequest{Intent: LeadDoNotCall, Notes: "Asked: stop it"}},
+		"a flow-wide slot tool": {true, "classify", `{"value": "stop"}`,
+			LeadRequest{Intent: LeadDoNotCall, Notes: "Asked: stop it"}},
+		"record_lead": {false, ToolRecordLead, `{"intent": "do_not_call", "notes": " never again "}`,
+			LeadRequest{Intent: LeadDoNotCall, Notes: "never again"}},
+	}
+	for leadName, intent := range leads {
+		for closeName, closeCall := range closes {
+			for routeName, route := range routes {
+				for _, isSilent := range []bool{false, true} {
+					name := strings.Join([]string{leadName, closeName, routeName, map[bool]string{false: "a line", true: "no line"}[isSilent]}, "/")
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						shape := closing{isSilent: isSilent, isFlowWide: route.isFlowWide}
+						var want []LeadRequest
+						replacedBy := ""
+						if intent != "" {
+							shape.lead = `{"intent": "` + intent + `", "notes": "closed"}`
+							want = append(want, LeadRequest{Intent: intent, Notes: "closed"})
+							replacedBy = "phase close"
+						}
+						actions := &fakeActions{}
+						r, logs := declaredLeadRuntime(t, actions, true, closingFlow(shape), LangEN, nil)
+						dispatchOK(t, r, "words", `{"value": "stop it"}`)
+						closeCall(t, r)
+						if r.Engine().NodeID() != "close" {
+							t.Fatalf("the call is in %s before the request", r.Engine().NodeID())
+						}
+						wantLeads(t, actions.leads, want...)
+						line := r.Announce()
+
+						if !r.IsDoNotCallTaken(route.tool, route.args) && (route.tool != ToolRecordLead || intent != "") {
+							t.Error("IsDoNotCallTaken = false for a request Dispatch takes")
+						}
+						output, moved := r.Dispatch(t.Context(), route.tool, route.args)
+						if got := decodeOutput(t, output); len(got) != 1 || got["ok"] != "1" {
+							t.Errorf("output = %s, want ok and nothing more", output)
+						}
+						if moved != "" || r.Engine().NodeID() != "close" || r.Announce() != line {
+							t.Errorf("the request moved the call: %q, %s, %q", moved, r.Engine().NodeID(), r.Announce())
+						}
+						wantLeads(t, actions.leads, append(want, route.want)...)
+
+						lines := logLines(t, logs, "do-not-call request recorded while the call is closing")
+						if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["node"] != "close" ||
+							lines[0]["tool"] != route.tool || lines[0]["replacedIntent"] != intent || lines[0]["replacedBy"] != replacedBy {
+							t.Errorf("log lines = %v", lines)
+						}
+						if strings.Contains(logs.String(), "stop it") || strings.Contains(logs.String(), "never again") {
+							t.Error("the notes reached the log")
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// The notes are rendered when the request is made, not when the call closed.
+func TestTheNotesOfARequestWhileClosingAreRenderedThen(t *testing.T) {
+	t.Parallel()
+	actions := &fakeActions{}
+	r, _ := declaredLeadRuntime(t, actions, true,
+		closingFlow(closing{lead: `{"intent": "NONE"}`, isFlowWide: true}), LangEN, nil)
+	dispatchOK(t, r, "words", `{"value": "no thanks"}`)
+	dispatchOK(t, r, "classify", `{"value": "no"}`)
+	dispatchOK(t, r, "words", `{"value": "never call again"}`)
+	dispatchOK(t, r, "classify", `{"value": "stop"}`)
+	wantLeads(t, actions.leads, LeadRequest{Intent: LeadNone},
+		LeadRequest{Intent: LeadDoNotCall, Notes: "Asked: never call again"})
+}
+
+// Both sentences reported in one response, in either order, by either tool.
+func TestBothSentencesInOneResponseRecordDoNotCall(t *testing.T) {
+	t.Parallel()
+	no, stop := [2]string{"classify", `{"value": "no"}`}, [2]string{"classify", `{"value": "stop"}`}
+	record := [2]string{ToolRecordLead, `{"intent": "DO_NOT_CALL"}`}
+	byPhase, byModel := LeadRequest{Intent: LeadDoNotCall, Notes: "Asked:"}, LeadRequest{Intent: LeadDoNotCall}
+	for _, intent := range []string{LeadNone, LeadLow} {
+		closed := LeadRequest{Intent: intent}
+		for _, tc := range []struct {
+			name  string
+			calls [][2]string
+			node  string
+			want  []LeadRequest
+		}{
+			{"the slot tool, refusal first", [][2]string{no, stop}, "close", []LeadRequest{closed, byPhase}},
+			{"the slot tool, request first", [][2]string{stop, no}, "close_dnc", []LeadRequest{byPhase}},
+			{"record_lead after the closing tool", [][2]string{no, record}, "close", []LeadRequest{closed, byModel}},
+			{"record_lead before the closing tool", [][2]string{record, no}, "close", []LeadRequest{byModel}},
+		} {
+			for _, isFlowWide := range []bool{false, true} {
+				t.Run(intent+"/"+tc.name+"/"+map[bool]string{false: "phase", true: "flow-wide"}[isFlowWide], func(t *testing.T) {
+					t.Parallel()
+					actions := &fakeActions{}
+					r, _ := declaredLeadRuntime(t, actions, true,
+						closingFlow(closing{lead: `{"intent": "` + intent + `"}`, isFlowWide: isFlowWide}), LangEN, nil)
+					r.BeginToolBatch()
+					for _, call := range tc.calls {
+						dispatchOK(t, r, call[0], call[1])
+					}
+					r.EndToolBatch()
+					wantLeads(t, actions.leads, tc.want...)
+					if r.Engine().NodeID() != tc.node {
+						t.Errorf("node = %s, want %s", r.Engine().NodeID(), tc.node)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The phase a call closed from is the one the closing tool was judged in, also
+// after another tool of that response moved the call first.
+func TestTheRulesOfThePhaseTheResponseWasMadeInJudgeTheRequest(t *testing.T) {
+	t.Parallel()
+	flowJSON := strings.Replace(closingFlow(closing{lead: `{"intent": "NONE"}`}),
+		`"objection": {"instruction": "Answer it.", "tools": ["classify", "words"]`,
+		`"objection": {"instruction": "Answer it.", "tools": []`, 1)
+	actions := &fakeActions{}
+	r, _ := declaredLeadRuntime(t, actions, true, flowJSON, LangEN, nil)
+	r.BeginToolBatch()
+	dispatchOK(t, r, "classify", `{"value": "hm"}`)
+	dispatchOK(t, r, "classify", `{"value": "no"}`)
+	r.EndToolBatch()
+	dispatchOK(t, r, "classify", `{"value": "stop"}`)
+	wantLeads(t, actions.leads, LeadRequest{Intent: LeadLow}, LeadRequest{Intent: LeadNone},
+		LeadRequest{Intent: LeadDoNotCall, Notes: "Asked:"})
+}
+
+// Once the call is closing, a recorded DO_NOT_CALL stays: no other value and no
+// intent replaces it, another DO_NOT_CALL included.
+func TestNothingReplacesDoNotCallWhileTheCallIsClosing(t *testing.T) {
+	t.Parallel()
+	for _, intent := range []string{"", LeadNone, LeadHigh} {
+		for _, isFlowWide := range []bool{false, true} {
+			t.Run(intent+map[bool]string{false: "/phase", true: "/flow-wide"}[isFlowWide], func(t *testing.T) {
+				t.Parallel()
+				shape := closing{isFlowWide: isFlowWide}
+				if intent != "" {
+					shape.lead = `{"intent": "` + intent + `"}`
+				}
+				actions := &fakeActions{}
+				r, _ := declaredLeadRuntime(t, actions, true, closingFlow(shape), LangEN, nil)
+				dispatchOK(t, r, "classify", `{"value": "no"}`)
+				dispatchOK(t, r, "classify", `{"value": "stop"}`)
+				recorded := slices.Clone(actions.leads)
+				for _, value := range []string{"no", "yes", "later", "hm", "stop", "bananas"} {
+					output, moved := r.Dispatch(t.Context(), "classify", `{"value": "`+value+`"}`)
+					isOK := value == "stop" || isFlowWide && value != "bananas"
+					if moved != "" || (decodeOutput(t, output)["ok"] == "1") != isOK {
+						t.Errorf("classify %s: %s, moved %q; want ok %v", value, output, moved, isOK)
+					}
+				}
+				for _, other := range append(slices.Clone(LeadIntents), "BANANAS") {
+					output, _ := r.Dispatch(t.Context(), ToolRecordLead, `{"intent": "`+other+`", "notes": "later words"}`)
+					if got := decodeOutput(t, output); (got["ok"] == "1") != (other == LeadDoNotCall) || got["hint"] != nil {
+						t.Errorf("record_lead %s: %s", other, output)
+					}
+				}
+				wantLeads(t, actions.leads, recorded...)
+			})
+		}
+	}
+}
+
+// Everything but a do-not-call request is answered during the closing as ever.
+func TestOtherValuesWhileClosingRecordNothing(t *testing.T) {
+	t.Parallel()
+	for _, isFlowWide := range []bool{false, true} {
+		actions := &fakeActions{}
+		r, _ := declaredLeadRuntime(t, actions, true,
+			closingFlow(closing{lead: `{"intent": "NONE"}`, isFlowWide: isFlowWide}), LangEN, nil)
+		dispatchOK(t, r, "classify", `{"value": "no"}`)
+		for _, value := range []string{"yes", "later", "no", "hm", "bananas", ""} {
+			args := `{"value": "` + value + `"}`
+			output, moved := r.Dispatch(t.Context(), "classify", args)
+			got := decodeOutput(t, output)
+			if moved != "" || r.IsDoNotCallTaken("classify", args) {
+				t.Errorf("classify %q moved the call to %q or was taken for a request", value, moved)
+			}
+			if !isFlowWide && got["error"] != "the tool classify is not available in the current phase" {
+				t.Errorf("classify %q: %s, want the phase's refusal", value, output)
+			}
+			if isOK := value != "bananas" && value != ""; isFlowWide && (got["ok"] == "1") != isOK {
+				t.Errorf("classify %q: %s, want ok %v", value, output, isOK)
+			}
+		}
+		wantLeadRefused(t, r, `{"intent": "HIGH"}`)
+		wantLeads(t, actions.leads, LeadRequest{Intent: LeadNone})
+	}
+}
+
+// Before the closing a customer may change their mind: the last lead wins, and
+// a closing phase that declares interest replaces a DO_NOT_CALL too.
+func TestBeforeTheClosingAChangeOfMindWins(t *testing.T) {
+	t.Parallel()
+	t.Run("record_lead", func(t *testing.T) {
+		t.Parallel()
+		actions := &fakeActions{}
+		r, _ := declaredLeadRuntime(t, actions, true, closingFlow(closing{lead: `{"intent": "NONE"}`}), LangEN, nil)
+		dispatchOK(t, r, ToolRecordLead, `{"intent": "DO_NOT_CALL"}`)
+		dispatchOK(t, r, ToolRecordLead, `{"intent": "HIGH"}`)
+		dispatchOK(t, r, "classify", `{"value": "no"}`)
+		wantLeads(t, actions.leads, LeadRequest{Intent: LeadDoNotCall}, LeadRequest{Intent: LeadHigh}, LeadRequest{Intent: LeadNone})
+	})
+	t.Run("a closing phase with interest", func(t *testing.T) {
+		t.Parallel()
+		actions := &fakeActions{}
+		r, _ := declaredLeadRuntime(t, actions, true, closingFlow(closing{}), LangEN, nil)
+		dispatchOK(t, r, ToolRecordLead, `{"intent": "DO_NOT_CALL"}`)
+		dispatchOK(t, r, "classify", `{"value": "yes"}`)
+		wantLeads(t, actions.leads, LeadRequest{Intent: LeadDoNotCall}, LeadRequest{Intent: LeadHigh})
+	})
+	t.Run("a phase the call can leave", func(t *testing.T) {
+		t.Parallel()
+		actions := &fakeActions{}
+		r, _ := declaredLeadRuntime(t, actions, true, closingFlow(closing{}), LangEN, nil)
+		dispatchOK(t, r, ToolRecordLead, `{"intent": "DO_NOT_CALL"}`)
+		dispatchOK(t, r, "classify", `{"value": "hm"}`)
+		wantLeads(t, actions.leads, LeadRequest{Intent: LeadDoNotCall}, LeadRequest{Intent: LeadLow})
+	})
+}
+
+func TestAPhaseTheCallCanLeaveTakesDoNotCallAndNoOtherIntent(t *testing.T) {
+	t.Parallel()
+	actions := &fakeActions{}
+	r, _ := declaredLeadRuntime(t, actions, true, closingFlow(closing{}), LangEN, nil)
+	dispatchOK(t, r, "classify", `{"value": "hm"}`)
+	for _, intent := range []string{LeadHigh, LeadMedium, LeadLow, LeadNone} {
+		wantLeadRefused(t, r, `{"intent": "`+intent+`"}`)
+	}
+	dispatchOK(t, r, ToolRecordLead, `{"intent": "DO_NOT_CALL", "notes": "stop"}`)
+	wantLeads(t, actions.leads, LeadRequest{Intent: LeadLow}, LeadRequest{Intent: LeadDoNotCall, Notes: "stop"})
+	if r.Engine().NodeID() != "objection" {
+		t.Errorf("node = %s", r.Engine().NodeID())
+	}
+}
+
+// A call that records no leads answers during the closing as it always has.
+func TestARequestWhileClosingOnACallThatRecordsNoLead(t *testing.T) {
+	t.Parallel()
+	for _, isFlowWide := range []bool{false, true} {
+		actions := &fakeActions{}
+		r, _ := declaredLeadRuntime(t, actions, false,
+			closingFlow(closing{lead: `{"intent": "NONE"}`, isFlowWide: isFlowWide}), LangEN, nil)
+		dispatchOK(t, r, "classify", `{"value": "no"}`)
+		output, _ := r.Dispatch(t.Context(), "classify", `{"value": "stop"}`)
+		if (decodeOutput(t, output)["ok"] == "1") != isFlowWide {
+			t.Errorf("flow-wide %v: classify: %s", isFlowWide, output)
+		}
+		output, _ = r.Dispatch(t.Context(), ToolRecordLead, `{"intent": "DO_NOT_CALL"}`)
+		if got := decodeOutput(t, output); !strings.Contains(asString(got["error"]), "this call records no lead") {
+			t.Errorf("record_lead: %s", output)
+		}
+		wantLeads(t, actions.leads)
+	}
+}
+
+// A request the attempt does not take leaves the recorded lead as it was, so a
+// later one is tried again.
+func TestARequestWhileClosingThatCannotBeSavedIsLogged(t *testing.T) {
+	t.Parallel()
+	r, logs := declaredLeadRuntime(t, &leadRefuser{}, true, closingFlow(closing{}), LangEN, nil)
+	dispatchOK(t, r, "classify", `{"value": "no"}`)
+	dispatchOK(t, r, "classify", `{"value": "stop"}`)
+	dispatchOK(t, r, "classify", `{"value": "stop"}`)
+	failed := logLines(t, logs, "do-not-call request not recorded")
+	if len(failed) != 2 || failed[0]["level"] != "WARN" || failed[0]["error"] != "NOT_RECORDED" {
+		t.Errorf("failure lines = %v", failed)
+	}
+}
+
+// A phase that allows every tool allows it for the closing too, and the notes
+// of the request are cut like any lead's.
+func TestARequestWhileClosingFromAPhaseThatAllowsEveryTool(t *testing.T) {
+	t.Parallel()
+	flowJSON := strings.NewReplacer(`"tools": ["classify", "words"]`, `"tools": ["*"]`,
+		"Asked: {slots.words}", strings.Repeat("x", MaxLeadNotesRunes+1)).Replace(closingFlow(closing{}))
+	actions := &fakeActions{}
+	r, logs := declaredLeadRuntime(t, actions, true, flowJSON, LangEN, nil)
+	dispatchOK(t, r, "classify", `{"value": "no"}`)
+	dispatchOK(t, r, "classify", `{"value": "stop"}`)
+	wantLeads(t, actions.leads, LeadRequest{Intent: LeadDoNotCall, Notes: strings.Repeat("x", MaxLeadNotesRunes)})
+	if len(logLines(t, logs, "lead notes cut")) != 1 {
+		t.Error("the cut was not logged")
+	}
+}

@@ -56,6 +56,10 @@ type Engine struct {
 	batchNode     Node
 	batchMovedTo  string
 
+	// closedFrom is the phase whose rules the call had when it moved into the
+	// terminal phase it is in: the batch's, for a move made in one.
+	closedFrom Node
+
 	// onEnter, when set, is called each time the call enters a phase, once
 	// the phase is current: it is how the runtime records the lead a phase
 	// declares (Runtime.recordDeclaredLead). NewEngine enters the initial
@@ -245,6 +249,17 @@ func (e *Engine) CanMoveIntoInterest(tool string) bool {
 // whose "agree" leads into a HIGH phase and whose "decline" into a NONE one is
 // then judged by the move this call makes, not by the rules it has.
 func (e *Engine) wouldMoveIntoInterest(tool string, args, result map[string]any, slot, value string) bool {
+	scratch := e.scratch()
+	if slot != "" {
+		scratch.RecordSlot(slot, value)
+	}
+	moved := scratch.OnToolResult(tool, args, result)
+	return moved != "" && e.isInterestPhase(moved)
+}
+
+// scratch is a copy of the engine to try a move on: it enters no phase for real
+// (no lead is recorded), logs nothing and leaves this engine as it is.
+func (e *Engine) scratch() *Engine {
 	scratch := *e
 	scratch.slots = maps.Clone(e.slots)
 	scratch.collected = make(map[string][]string, len(e.collected))
@@ -253,11 +268,37 @@ func (e *Engine) wouldMoveIntoInterest(tool string, args, result map[string]any,
 	}
 	scratch.onEnter = nil
 	scratch.log = slog.New(slog.DiscardHandler)
-	if slot != "" {
-		scratch.RecordSlot(slot, value)
+	return &scratch
+}
+
+// doNotCallWhileClosing is the lead of a do-not-call request made with a slot
+// tool once the call is in a terminal phase, which no rule leaves (#1234): the
+// value is tried on a copy of the engine against the rules of the phase the
+// call closed from, then the flow-wide ones, and when they lead into a phase
+// that declares DO_NOT_CALL, that phase's lead is returned as entering it now
+// would record it. The turn limit (guardRunawayLoop) is no rule and has no say
+// here: it may be what closed the call. ok is false for any other value, and
+// while the call is not closing. It changes nothing.
+func (e *Engine) doNotCallWhileClosing(tool string, args map[string]any, slot, value string) (lead LeadRequest, isCut, ok bool) {
+	if !e.current.IsTerminal {
+		return LeadRequest{}, false, false
 	}
-	moved := scratch.OnToolResult(tool, args, result)
-	return moved != "" && e.isInterestPhase(moved)
+	scratch := e.scratch()
+	scratch.EndToolBatch()
+	scratch.current = e.closedFrom
+	scratch.RecordSlot(slot, value)
+	scratch.recordToolResult(tool, args, map[string]any{"ok": boolAsFlag(true)})
+	if scratch.fire(EventTypeToolResult, tool) == "" {
+		return LeadRequest{}, false, false
+	}
+	lead, isCut, ok = scratch.declaredLead()
+	return lead, isCut, ok && lead.Intent == LeadDoNotCall
+}
+
+// isToolOfClosedPhase reports whether the phase the call closed from lists the
+// tool.
+func (e *Engine) isToolOfClosedPhase(name string) bool {
+	return slices.Contains(e.closedFrom.Tools, "*") || slices.Contains(e.closedFrom.Tools, name)
 }
 
 func (e *Engine) isInterestPhase(id string) bool {
@@ -324,6 +365,25 @@ func (e *Engine) declaredLead() (lead LeadRequest, isCut, ok bool) {
 // model is left in the same phase with the same instruction, which reads to the
 // caller as being asked again rather than as an error.
 func (e *Engine) OnToolResult(tool string, args, result map[string]any) string {
+	e.recordToolResult(tool, args, result)
+
+	node := e.guardRunawayLoop()
+	if node == "" {
+		node = e.fire(EventTypeToolResult, tool)
+	}
+	if node != "" && e.isInToolBatch {
+		if e.batchMovedTo != "" {
+			e.log.Info("a later tool of the same response moved the call again; the earlier move is superseded",
+				"tool", tool, "superseded", e.batchMovedTo, "node", node)
+		}
+		e.batchMovedTo = node
+	}
+	return node
+}
+
+// recordToolResult is the part of OnToolResult that comes before the rules:
+// the counts and the slots they read.
+func (e *Engine) recordToolResult(tool string, args, result map[string]any) {
 	e.turns++
 	e.slots["turns"] = e.turns
 	e.slots["lastTool"] = tool
@@ -349,19 +409,6 @@ func (e *Engine) OnToolResult(tool string, args, result map[string]any) string {
 	e.slots[tool+".calls"] = e.countOf(tool+".calls") + 1
 	e.recordArgs(tool, args)
 	e.collect(tool, args, result)
-
-	node := e.guardRunawayLoop()
-	if node == "" {
-		node = e.fire(EventTypeToolResult, tool)
-	}
-	if node != "" && e.isInToolBatch {
-		if e.batchMovedTo != "" {
-			e.log.Info("a later tool of the same response moved the call again; the earlier move is superseded",
-				"tool", tool, "superseded", e.batchMovedTo, "node", node)
-		}
-		e.batchMovedTo = node
-	}
-	return node
 }
 
 // defaultNoInputLimit is how many consecutive silences the engine tolerates
@@ -718,6 +765,9 @@ func (e *Engine) enter(nodeID string) string {
 		return ""
 	}
 
+	if node.IsTerminal {
+		e.closedFrom = e.toolPhase()
+	}
 	e.current = node
 	e.slots["node"] = nodeID
 	// The wall bounds tool-less replies within one phase: a new phase is new

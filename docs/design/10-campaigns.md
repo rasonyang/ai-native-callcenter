@@ -1368,12 +1368,21 @@ The model judges; code records.
   engine records when a campaign call enters that phase, through the same write: one more write,
   ordered with the model's `record_lead` calls, and the last one wins, except that while the call
   is in a phase that declares a lead the model's `record_lead` is refused (answered `ok: 0`,
-  nothing written, logged at Info), so the phase's outcome stands (#358). It exists for the flow
+  nothing written, logged at Info), so the phase's outcome stands (#358); `DO_NOT_CALL` is the
+  exception (next item). It exists for the flow
   that classifies the customer and closes in the same move, where the model has no later turn in which
   to call `record_lead`. Any phase may declare one, and entering it again writes again; `notes` is
   rendered from the slots at entry and capped like the tool's. On a call that is not a campaign
   call the declaration is ignored. Intent and slot references are checked when the flow loads
   (`docs/flow-authoring.md` section 2.7.1).
+- **A do-not-call request counts while the call is closing** (#1234). `record_lead` with
+  `DO_NOT_CALL` is accepted in a phase that declares its own lead, and in a terminal phase a slot
+  tool whose value would have led into a phase that declares `DO_NOT_CALL` records that phase's
+  lead without moving the call. From then on, and when a terminal phase that declares `NONE` or
+  `LOW` is entered after it, `DO_NOT_CALL` stays; before the closing the last lead wins as above.
+  The side effects need nothing of their own: they read the final lead, so a `HIGH` that becomes
+  `DO_NOT_CALL` files no callback. What the model does not report before the hangup, and what is
+  said in the last 1.5 s of the closing line, is not recorded (`docs/design/02-ai-voice.md` §6).
 - **Copied to the contact** when the attempt finishes (latest wins). A call that recorded no lead,
   by `record_lead` or by a phase, leaves `lead_intent` NULL, which is not the same as `NONE`.
 - **Human follow-up** is the existing claim / complete / release flow plus click-to-dial. Phase 1
