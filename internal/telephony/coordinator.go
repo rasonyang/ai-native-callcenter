@@ -444,10 +444,8 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 	c.trackQueue(ctx, ev, queue, hasQueue)
 
 	// Queue movements feed the ledger's queue_events, the per-event trail
-	// served by GET /calls/{callId}/queue-events. A join whose stay already has
-	// its bridge adds no row after it.
-	if c.cdr != nil && !(ev.Kind == KindQueueMemberJoined &&
-		c.isTrueOf(ev.MemberChannelID, func(call *Call) bool { return call.isJoinOfBridged(ev) })) {
+	// served by GET /calls/{callId}/queue-events.
+	if c.cdr != nil {
 		switch ev.Kind {
 		case KindQueueMemberJoined, KindQueueAgentOffered,
 			KindQueueBridgeStart, KindQueueMemberLeft:

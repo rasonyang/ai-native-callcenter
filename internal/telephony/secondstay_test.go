@@ -27,6 +27,12 @@ func (q supportAndSecondQueue) QueueByName(ctx context.Context, name string) (Qu
 	return q.supportQueue.QueueByName(ctx, name)
 }
 
+// Queues are the queues ReconcileWaiting reads the members of.
+func (q supportAndSecondQueue) Queues(ctx context.Context) ([]QueueSummary, error) {
+	support, _ := q.QueueByName(ctx, "support")
+	return []QueueSummary{support, secondQueue}, nil
+}
+
 // requeued is a call whose caller joins a queue more than once. Its member rows
 // are what the switch lists, whatever the application has heard.
 type requeued struct {
@@ -242,7 +248,7 @@ func TestABridgeFoundOnAReconnectIsOnTheStayItEnded(t *testing.T) {
 			r.bridged(70, 60, "s2", "support", r.phone)
 			r.wantNobodyWaiting("after the late announcement")
 			r.over(60, "s2", "support")
-			r.wantJoinedRows(1) // the first stay's: the late join adds none
+			r.wantJoinedRows(2) // the late join's as well
 		}, []string{answered, second}, []string{bridged10, bridged10}},
 		{"the second join heard", func(r *requeued) {
 			r.timeOut()
@@ -394,5 +400,31 @@ func TestAStayOpenedByItsBridgeKnowsItsQueue(t *testing.T) {
 	}
 	if waiting := r.c.AllWaitingCalls(); len(waiting) != 0 {
 		t.Errorf("waiting: %+v", waiting)
+	}
+}
+
+// A bridge the queue announced can still fail, and the switch then lists the
+// caller as waiting again under the same member id. The listing puts them back on
+// the waiting line, although their stay has a bridge (#1229).
+func TestACallerWhoseBridgeFailedIsBackOnTheWaitingLine(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"Waiting", "Trying"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRequeued(t)
+				r.create(12, r.phone, nil)
+				r.bridged(15, 10, "s1", "support", r.phone)
+				r.hangup(16, r.phone, normal)
+				r.wantNobodyWaiting("after the announcement")
+				r.lists("s1", "support", 10, 0, state)
+				r.adopt(80, r.trunk)
+				r.c.ReconcileWaiting(t.Context())
+				waiting := r.c.AllWaitingCalls()
+				if len(waiting) != 1 || waiting[0].stayID != "s1" || waiting[0].QueueName != "support" {
+					t.Errorf("waiting: %+v, want the caller in support, stay s1", waiting)
+				}
+			})
+		})
 	}
 }

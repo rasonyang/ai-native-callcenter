@@ -434,7 +434,7 @@ func (c *Call) stayOfMember(name string, m QueueMember) (stay QueueFacts, ok boo
 
 // isJoinOfBridged reports whether ev is a join that arrives after its stay's
 // bridge, which a reconnect found first (replayBridge): the caller no longer
-// waits, and the join is not news (#1229).
+// waits, and the join does not put them back on the waiting line (#1229).
 func (c *Call) isJoinOfBridged(ev SwitchEvent) bool {
 	return ev.Kind == KindQueueMemberJoined && ev.QueueStayID != "" &&
 		slices.ContainsFunc(c.QueueStays, func(s QueueFacts) bool {

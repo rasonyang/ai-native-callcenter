@@ -224,7 +224,9 @@ func (c *Coordinator) withCurrentUserData(calls []WaitingCall) []WaitingCall {
 func (c *Coordinator) trackQueue(ctx context.Context, ev SwitchEvent, queue QueueSummary, hasQueue bool) {
 	switch ev.Kind {
 	case KindQueueMemberJoined:
-		if hasQueue {
+		// A join that comes after its stay's bridge, which a reconnect found first
+		// (replayBridge), is of a caller who no longer waits.
+		if hasQueue && !c.isTrueOf(ev.MemberChannelID, func(call *Call) bool { return call.isJoinOfBridged(ev) }) {
 			c.queueJoinedWith(ctx, ev, queue)
 		}
 	case KindQueueBridgeStart, KindQueueMemberLeft:
@@ -252,8 +254,8 @@ func (c *Coordinator) queueJoined(ctx context.Context, ev SwitchEvent) {
 }
 
 // queueJoinedWith records a caller joining a queue whose configuration is
-// already resolved. A join that comes after its stay's bridge, which a reconnect
-// found first (replayBridge), is of a caller who no longer waits.
+// already resolved. The stay may have a bridge: one that failed after the queue
+// announced it leaves the caller waiting, and ReconcileWaiting restores them.
 func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue QueueSummary) {
 	if ev.MemberChannelID == "" {
 		return
@@ -276,11 +278,9 @@ func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue
 	// for anything else. A caller the registry does not know is still waiting,
 	// so the entry stands with the switch's own view of the number.
 	call.FromNumber = ev.ANI
-	isBridged := false
 	if callID, known := c.registry.CallForChannel(ev.MemberChannelID); known {
 		call.CallID = callID
 		_ = c.registry.Do(callID, func(inner *Call) {
-			isBridged = inner.isJoinOfBridged(ev)
 			call.CallType = inner.CallType
 			call.Language = inner.Language
 			call.UserData = inner.UserData
@@ -290,7 +290,7 @@ func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue
 		})
 	}
 
-	if isBridged || !c.waiting.join(call) {
+	if !c.waiting.join(call) {
 		return
 	}
 	c.publish(ctx, events.Event{
