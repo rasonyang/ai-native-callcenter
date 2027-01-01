@@ -4,6 +4,7 @@ package aicall
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -292,16 +293,42 @@ func TestAClosingLineIsPlayedFromItsClip(t *testing.T) {
 func (c *clipCall) requests() []string { return c.model.recordedCalls() }
 
 // What the caller is sent is, frame for frame, what the same audio from the
-// model is.
+// model is, in both laws.
 func TestAClipSoundsAsTheModelsOwnTurn(t *testing.T) {
-	var sent [2][]byte
-	for i, isClip := range []bool{true, false} {
-		c := newClipCall(t, isClip, leadRigOptions{}, cutLine, 100)
-		c.closes(t)
-		sent[i] = bytes.Join(c.leg.sentFrames(), nil)
+	sent := map[media.Law][]byte{}
+	for _, law := range []media.Law{media.LawMu, media.LawAlaw} {
+		var got [2][]byte
+		for i, isClip := range []bool{true, false} {
+			leg, model := newFakeLeg(law), newFakeModel()
+			leg.manual()
+			session, err := New(leg, model, provider.QwenProfile(), quietConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := session.Start(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { session.Close(context.Background()) })
+			if isClip {
+				session.PlayClip(&lineClip{text: cutLine, audio: clipAudio(100)})
+			} else {
+				model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+				model.events <- provider.Event{Type: provider.EventTypeOutputTranscript, Text: cutLine, IsFinal: true}
+				for _, audio := range clipAudio(100) {
+					model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: audio}
+				}
+				model.events <- provider.Event{Type: provider.EventTypeResponseDone}
+			}
+			waitLong(t, "the line to be queued", func() bool { return leg.Pending() == 100 })
+			got[i] = bytes.Join(leg.sentFrames(), nil)
+		}
+		if !bytes.Equal(got[0], got[1]) {
+			t.Errorf("law %v: the clip and the model's own audio differ on the leg", law)
+		}
+		sent[law] = got[0]
 	}
-	if !bytes.Equal(sent[0], sent[1]) {
-		t.Error("the clip and the model's own audio differ on the leg")
+	if bytes.Equal(sent[media.LawMu], sent[media.LawAlaw]) {
+		t.Error("both laws sent the same bytes")
 	}
 }
 
