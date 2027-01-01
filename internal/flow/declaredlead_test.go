@@ -874,6 +874,49 @@ func TestTheRulesOfThePhaseTheResponseWasMadeInJudgeTheRequest(t *testing.T) {
 		LeadRequest{Intent: LeadDoNotCall, Notes: "Asked:"})
 }
 
+// A call the platform closes, not a tool, closed from the phase it was in, also
+// while the batch of the tool that moved it there is still open, as a late tool
+// call leaves it (#998).
+func TestTheRulesOfThePhaseThePlatformClosedTheCallInJudgeTheRequest(t *testing.T) {
+	t.Parallel()
+	const flowJSON = `{
+		"id": "open-batch", "specVersion": "v2", "initialNode": "greeting",
+		"global": {"persona": "You call people.", "closingTarget": "close"},
+		"tools": {
+			"greeted": {"kind": "slot", "slot": "greeted", "description": "Who answered."},
+			"classify": {"kind": "slot", "slot": "answer", "description": "The answer.", "enum": ["no", "stop"]}
+		},
+		"nodes": {
+			"greeting": {"instruction": "Greet them.", "tools": ["greeted"],
+				"transitions": [{"on": "TOOL_RESULT", "tool": "greeted", "target": "pitch"}]},
+			"pitch": {"instruction": "Make the offer.", "tools": ["classify"], "transitions": [
+				{"on": "TOOL_RESULT", "tool": "classify", "condition": {"slot": "answer", "op": "EQ", "value": "no"}, "target": "close"},
+				{"on": "TOOL_RESULT", "tool": "classify", "condition": {"slot": "answer", "op": "EQ", "value": "stop"}, "target": "close_dnc"},
+				{"on": "NO_INPUT", "target": "close"}]},
+			"close": {"instruction": "Close.", "announce": "Goodbye.", "isTerminal": true, "lead": {"intent": "NONE"}},
+			"close_dnc": {"instruction": "Close.", "announce": "Goodbye.", "isTerminal": true, "lead": {"intent": "DO_NOT_CALL"}}
+		}
+	}`
+	for name, closeCall := range map[string]func(r *Runtime) string{
+		"silence":        (*Runtime).OnNoInput,
+		"the time limit": (*Runtime).CloseAtSessionLimit,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			actions := &fakeActions{}
+			r, _ := declaredLeadRuntime(t, actions, true, flowJSON, LangEN, nil)
+			r.BeginToolBatch()
+			dispatchOK(t, r, "greeted", `{"value": "the customer"}`)
+			if moved := closeCall(r); moved != "close" {
+				t.Fatalf("the call moved to %q, want close", moved)
+			}
+			r.EndToolBatch()
+			dispatchOK(t, r, "classify", `{"value": "stop"}`)
+			wantLeads(t, actions.leads, LeadRequest{Intent: LeadNone}, LeadRequest{Intent: LeadDoNotCall})
+		})
+	}
+}
+
 // Once the call is closing, a recorded DO_NOT_CALL stays: no other value and no
 // intent replaces it, another DO_NOT_CALL included.
 func TestNothingReplacesDoNotCallWhileTheCallIsClosing(t *testing.T) {

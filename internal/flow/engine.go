@@ -57,7 +57,9 @@ type Engine struct {
 	batchMovedTo  string
 
 	// closedFrom is the phase whose rules the call had when it moved into the
-	// terminal phase it is in: the batch's, for a move made in one.
+	// terminal phase it is in: the one the tool was judged in (toolPhase) for a
+	// move a tool's result made, else the one the call was in. A batch can still
+	// be open when a silence or the time limit closes the call.
 	closedFrom Node
 
 	// onEnter, when set, is called each time the call enters a phase, once
@@ -365,11 +367,15 @@ func (e *Engine) declaredLead() (lead LeadRequest, isCut, ok bool) {
 // model is left in the same phase with the same instruction, which reads to the
 // caller as being asked again rather than as an error.
 func (e *Engine) OnToolResult(tool string, args, result map[string]any) string {
+	judgedIn := e.toolPhase()
 	e.recordToolResult(tool, args, result)
 
 	node := e.guardRunawayLoop()
 	if node == "" {
 		node = e.fire(EventTypeToolResult, tool)
+	}
+	if node != "" && e.current.IsTerminal {
+		e.closedFrom = judgedIn
 	}
 	if node != "" && e.isInToolBatch {
 		if e.batchMovedTo != "" {
@@ -766,7 +772,7 @@ func (e *Engine) enter(nodeID string) string {
 	}
 
 	if node.IsTerminal {
-		e.closedFrom = e.toolPhase()
+		e.closedFrom = e.current
 	}
 	e.current = node
 	e.slots["node"] = nodeID
