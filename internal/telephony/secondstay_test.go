@@ -675,6 +675,26 @@ func TestEventsAroundAResumeAreOnTheStayTheyHappenedIn(t *testing.T) {
 			[]string{"ABANDONED 29951", "ABANDONED 30000", "BRIDGED 120000", "LEFT 130000"}},
 		// The end of the second passage has taken the time of its resume with it, and
 		// no member list tells of another.
+		{"resumed twice, the second passage ends in the second of the second resume", func(r *requeued) {
+			r.timeOut()
+			r.resume(60, "s1", "support")
+			read(r, 120)
+			r.left(120, 60, "s1", "support", "Cancel", "TIMEOUT")
+			r.wantWaitingSince("after the late timeout", 120)
+			r.resume(120, "s1", "support")
+			answered(r, 130)
+		}, []string{timedOut, "support join 60 bridge - left 120 cause Cancel/TIMEOUT wait 59",
+			"support join 120 bridge 130 left 250 cause Terminated/ wait 10"},
+			[]string{"ABANDONED 30000", "ABANDONED 59951", "BRIDGED 10000", "LEFT 130000"}},
+		{"the first join one second before the resume, its end in the second of the resume", func(r *requeued) {
+			read(r, 11)
+			r.left(11, 10, "s1", "support", "Cancel", "TIMEOUT")
+			r.wantWaitingSince("after the late timeout", 11)
+			r.resume(11, "s1", "support")
+			answered(r, 70)
+		}, []string{"support join 10 bridge - left 11 cause Cancel/TIMEOUT wait 1",
+			"support join 11 bridge 70 left 250 cause Terminated/ wait 59"},
+			[]string{"ABANDONED 1000", "BRIDGED 59000", "LEFT 239000"}},
 		{"resumed and timed out again, the bridge after it", func(r *requeued) {
 			r.timeOut()
 			r.resume(60, "s1", "support")

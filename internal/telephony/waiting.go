@@ -94,10 +94,10 @@ func NewWaitingLine() *WaitingLine {
 // clock and in the whole seconds of the listing, keeps the first reading
 // (sameJoin). The leaving time is in whole seconds too, so one in the second of the
 // resume is moved up to it: nobody leaves before they are back. Any other event is
-// returned as it is. over is when the passages of the event's stay that have ended
-// began, as the call knows them: an end in the second of a resume belongs to the
-// resumed passage when the one before it is over already (isSinceResume).
-func (w *WaitingLine) placeResumed(ev SwitchEvent, over []time.Time) SwitchEvent {
+// returned as it is. known is the passages of the event's stay as the call knows
+// them: an end in the second of a resume belongs to the resumed passage when the
+// one directly before it is over already (isSinceResume).
+func (w *WaitingLine) placeResumed(ev SwitchEvent, known []stayPassage) SwitchEvent {
 	if ev.QueueStayID == "" {
 		return ev
 	}
@@ -117,7 +117,7 @@ func (w *WaitingLine) placeResumed(ev SwitchEvent, over []time.Time) SwitchEvent
 			i = slices.IndexFunc(resumes, ev.JoinedAt.Equal)
 		}
 	} else {
-		for i >= 0 && !ev.isSinceResume(resumes[i], over) {
+		for i >= 0 && !ev.isSinceResume(resumes[i], known) {
 			i--
 		}
 	}
@@ -140,13 +140,19 @@ func (w *WaitingLine) placeResumed(ev SwitchEvent, over []time.Time) SwitchEvent
 	return ev
 }
 
+// stayPassage is one passage of a queue stay, as a call knows it.
+type stayPassage struct {
+	JoinedAt time.Time
+	IsOver   bool
+}
+
 // isSinceResume reports whether a queue event happened after the member's resume
 // at at. An end has only whole seconds, so one in the second of the resume may be
-// of the passage before it: it is, while that passage has not ended (over holds
-// when the ended ones began). Only a wait that was given up can be resumed, and the
-// end of such a wait has the time its own passage began, which tells too. An end in
-// an earlier second is never of the resumed passage.
-func (ev SwitchEvent) isSinceResume(at time.Time, over []time.Time) bool {
+// of the passage before it. When the call knows that passage (known), the end is of
+// the resumed one exactly when it is over already. Otherwise only a wait that was
+// given up can be resumed, and the end of such a wait has the time its own passage
+// began, which tells. An end in an earlier second is never of the resumed passage.
+func (ev SwitchEvent) isSinceResume(at time.Time, known []stayPassage) bool {
 	left := ev.leftAt()
 	if ev.Kind != KindQueueMemberLeft {
 		return !ev.OccurredAt.Before(at)
@@ -154,8 +160,16 @@ func (ev SwitchEvent) isSinceResume(at time.Time, over []time.Time) bool {
 	if left.Unix() != at.Unix() || ev.Cause != "Cancel" || ev.JoinedAt.IsZero() {
 		return left.Unix() >= at.Unix()
 	}
-	return sameJoin(ev.JoinedAt, at) ||
-		slices.ContainsFunc(over, func(began time.Time) bool { return began.Unix() < at.Unix() })
+	var before *stayPassage
+	for i, p := range known {
+		if p.JoinedAt.Unix() < at.Unix() && (before == nil || p.JoinedAt.After(before.JoinedAt)) {
+			before = &known[i]
+		}
+	}
+	if before != nil {
+		return before.IsOver
+	}
+	return sameJoin(ev.JoinedAt, at)
 }
 
 // isAfterStart reports whether a queue event without the time of a resume happened
