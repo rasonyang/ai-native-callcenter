@@ -169,6 +169,9 @@ func (k *placedCall) checkAgent(sec int, agentID uuid.UUID, meanwhile func(), id
 	}
 	reads := 0
 	k.cmd.replyFor = func(cmd string) (string, error) {
+		if queue, ok := strings.CutPrefix(cmd, listMembers); ok && k.members != nil {
+			return k.members(queue)
+		}
 		dump, ok := dumps[cmd]
 		if !ok {
 			return "true", nil

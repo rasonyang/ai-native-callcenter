@@ -52,6 +52,10 @@ func (m QueueMember) IsWaiting() bool {
 	return false
 }
 
+// IsAnswered reports whether the queue has handed this member to an agent. The
+// switch lists them until that conversation is over.
+func (m QueueMember) IsAnswered() bool { return strings.EqualFold(m.State, "answered") }
+
 // ChannelVariable reads one variable off a live channel.
 //
 // Needed to adopt a call this process never saw start: the identity the

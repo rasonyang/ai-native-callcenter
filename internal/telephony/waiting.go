@@ -224,7 +224,9 @@ func (c *Coordinator) withCurrentUserData(calls []WaitingCall) []WaitingCall {
 func (c *Coordinator) trackQueue(ctx context.Context, ev SwitchEvent, queue QueueSummary, hasQueue bool) {
 	switch ev.Kind {
 	case KindQueueMemberJoined:
-		if hasQueue {
+		// A join that comes after its stay's bridge, which a reconnect found first
+		// (replayBridge), is of a caller who no longer waits.
+		if hasQueue && !c.isTrueOf(ev.MemberChannelID, func(call *Call) bool { return call.isJoinOfBridged(ev) }) {
 			c.queueJoinedWith(ctx, ev, queue)
 		}
 	case KindQueueBridgeStart, KindQueueMemberLeft:
@@ -252,7 +254,8 @@ func (c *Coordinator) queueJoined(ctx context.Context, ev SwitchEvent) {
 }
 
 // queueJoinedWith records a caller joining a queue whose configuration is
-// already resolved.
+// already resolved. The stay may have a bridge: one that failed after the queue
+// announced it leaves the caller waiting, and ReconcileWaiting restores them.
 func (c *Coordinator) queueJoinedWith(ctx context.Context, ev SwitchEvent, queue QueueSummary) {
 	if ev.MemberChannelID == "" {
 		return

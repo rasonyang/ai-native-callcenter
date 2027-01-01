@@ -409,6 +409,39 @@ func (c *Call) CurrentQueue() QueueFacts {
 	return c.QueueStays[len(c.QueueStays)-1]
 }
 
+// isWaitingAt reports whether, as far as is known, the caller was waiting in this
+// stay at that time: a bridge made then can only have ended such a wait.
+func (s QueueFacts) isWaitingAt(at time.Time) bool {
+	return s.BridgedAt.IsZero() && !s.JoinedAt.After(at) && (s.LeftAt.IsZero() || s.LeftAt.After(at))
+}
+
+// stayOfMember is the stay in queue name that a listed member is in: the one the
+// call has, or, its join having been missed, a new one with the switch's id and
+// join time, which is not on the call yet (#1229). A call with no stay at all was
+// adopted after its wait, and gets none.
+func (c *Call) stayOfMember(name string, m QueueMember) (stay QueueFacts, ok bool) {
+	i := slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool { return s.StayID == m.QueueStayID })
+	if i < 0 {
+		i = slices.IndexFunc(c.QueueStays, func(s QueueFacts) bool {
+			return s.StayID == "" && s.Name == name && sameJoin(s.JoinedAt, m.JoinedAt)
+		})
+	}
+	if i >= 0 {
+		return c.QueueStays[i], true
+	}
+	return QueueFacts{Name: name, StayID: m.QueueStayID, JoinedAt: m.JoinedAt}, len(c.QueueStays) > 0
+}
+
+// isJoinOfBridged reports whether ev is a join that arrives after its stay's
+// bridge, which a reconnect found first (replayBridge): the caller no longer
+// waits, and the join does not put them back on the waiting line (#1229).
+func (c *Call) isJoinOfBridged(ev SwitchEvent) bool {
+	return ev.Kind == KindQueueMemberJoined && ev.QueueStayID != "" &&
+		slices.ContainsFunc(c.QueueStays, func(s QueueFacts) bool {
+			return s.StayID == ev.QueueStayID && !s.BridgedAt.IsZero()
+		})
+}
+
 // joinQueue records a member-queue-start. The switch gives each join an id of its
 // own, so a join is the stay that has its id and otherwise a new one (#1183).
 func (c *Call) joinQueue(ev SwitchEvent) {
@@ -424,8 +457,8 @@ func (c *Call) joinQueue(ev SwitchEvent) {
 
 // queueStayOf is the stay a queue event belongs to: the one with the event's id,
 // as in the waiting line (WaitingLine.leave), opened from the event when its join
-// was missed. Only an event that names no stay, which is a bridge read off the
-// switch's channels (replayBridge), is placed by its joined time (QueueStay).
+// was missed. Only an event that names no stay, which is a bridge replayed on a
+// stay without an id (replayBridge), is placed by its joined time (QueueStay).
 func (c *Call) queueStayOf(ev SwitchEvent) *QueueFacts {
 	if ev.QueueStayID == "" {
 		return c.QueueStay(ev.Queue, ev.JoinedAt)
