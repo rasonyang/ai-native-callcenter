@@ -8,7 +8,7 @@ import { describeError } from '@/lib/errors'
 /**
  * What a campaign's calls came to (getCampaignOutcomeSummary): attempts and
  * contacts by outcome, contacts by lead, the two kinds of opt-out and the
- * callbacks its HIGH leads filed, by where they stand. Every number is a count
+ * callbacks its leads filed, by where they stand. Every number is a count
  * the server made from the stored records, with the zeros; the screen adds up
  * only a column's total. The rows come in the contract's order, but for the
  * outcomes, which are drawn in the console's (OUTCOME_DISPLAY_ORDER): a

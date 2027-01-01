@@ -77,6 +77,18 @@ describe('team callbacks with ordinary requests', () => {
   })
 })
 
+describe('team callbacks filed for a lead', () => {
+  layoutTest('admin/callbacks (lead intents)', async (ctx) => {
+    const rows = oneOfEach({ leadIntent: 'MEDIUM' })
+    rows[0] = { ...rows[0], leadIntent: 'HIGH', message: chineseRun(2000, 7) }
+    rows[3] = { ...rows[3], message: '' }
+    render(rows)
+    await loaded(5)
+    await expectCompactRows(ctx)
+    expectNumbersRead(ctx, 1)
+  })
+})
+
 describe('team callbacks with caller names', () => {
   layoutTest('admin/callbacks (caller names)', async (ctx) => {
     const longName = chineseRun(80, 8)

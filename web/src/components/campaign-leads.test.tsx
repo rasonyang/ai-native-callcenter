@@ -105,7 +105,7 @@ function renderLeads(shown: Campaign = campaign, intent: CampaignLeadIntent = 'H
   )
 }
 
-const rowOf = (number: string) => screen.getByText(number).closest('tr') as HTMLElement
+const rowOf = (number: string) => screen.getByText(number).closest('tr') as HTMLTableRowElement
 
 describe('the leads tab', () => {
   it('links a HIGH lead to its call and its callback by call id, never by number', async () => {
@@ -149,16 +149,26 @@ describe('the leads tab', () => {
     )
   })
 
-  it('asks for no callback for a lead that is not HIGH, and still links its call', async () => {
+  it('shows the callback of a MEDIUM lead on a campaign set to HIGH, a dash when its call filed none, and asks for none below MEDIUM', async () => {
     const requests = stubBackend(
-      [lead({ leadIntent: 'MEDIUM', lastCallId: CALL_A, lastAttemptId: crypto.randomUUID() })],
-      { [CALL_A]: callback({ callId: CALL_A }) },
+      [
+        lead({ leadIntent: 'MEDIUM', lastCallId: CALL_A, lastAttemptId: crypto.randomUUID() }),
+        lead({ number: '+8613800138001', leadIntent: 'MEDIUM', lastCallId: CALL_B, lastAttemptId: crypto.randomUUID() }),
+        lead({ number: '+8613800138002', leadIntent: 'LOW', lastCallId: CALL_D, lastAttemptId: crypto.randomUUID() }),
+      ],
+      { [CALL_A]: callback({ callId: CALL_A }), [CALL_D]: callback({ callId: CALL_D }) },
     )
-    renderLeads()
+    renderLeads({ ...campaign, callbackLeadIntents: ['HIGH'] })
     await screen.findByText('+8613800138000')
-    const row = rowOf('+8613800138000')
-    expect(within(row).getByRole('link', { name: 'Open call' })).toHaveAttribute('href', `/admin/cdr/${CALL_A}`)
-    expect(requests.some((r) => r.startsWith('/callbacks'))).toBe(false)
+    await waitFor(() => expect(rowOf('+8613800138000').cells[3]).toHaveTextContent(/^Open$/))
+    expect(rowOf('+8613800138001').cells[3]).toHaveTextContent(/^—$/)
+    expect(rowOf('+8613800138002').cells[3]).toHaveTextContent(/^—$/)
+    for (const [number, call] of [['+8613800138000', CALL_A], ['+8613800138001', CALL_B], ['+8613800138002', CALL_D]]) {
+      expect(within(rowOf(number)).getByRole('link', { name: 'Open call' })).toHaveAttribute('href', `/admin/cdr/${call}`)
+    }
+    expect(requests.filter((r) => r.startsWith('/callbacks')).toSorted()).toEqual(
+      [CALL_A, CALL_B].map((id) => `/callbacks?callId=${id}`).toSorted(),
+    )
   })
 })
 

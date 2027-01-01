@@ -4,11 +4,11 @@ import { useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Ban, Check, Hand, PhoneOutgoing, Undo2 } from 'lucide-react'
 
-import { CALLBACK_FILTERS, CALLBACK_PAGE_SIZE, CallbackNumber, LastAttempt, StatusPill } from '@/components/callback-parts'
+import { CALLBACK_FILTERS, CALLBACK_PAGE_SIZE, CallbackMessage, CallbackNumber, LastAttempt, StatusPill } from '@/components/callback-parts'
 import { PageHeader } from '@/components/page-header'
 import { Pager } from '@/components/pager'
 import { Select } from '@/components/record-dialog'
-import { CellText, DataTable, TBody, THead, TableMessage, Td, Th, Tr } from '@/components/table'
+import { DataTable, TBody, THead, TableMessage, Td, Th, Tr } from '@/components/table'
 import { Button } from '@/components/ui/button'
 import { callApi } from '@/lib/api'
 import { describeError } from '@/lib/errors'
@@ -97,9 +97,7 @@ function CallbacksPage() {
                 <CallbackNumber callback={row} />
               </Td>
               <Td>
-                <CellText maxWidth="max-w-md" wrap className="whitespace-pre-line">
-                  {row.message || '—'}
-                </CellText>
+                <CallbackMessage callback={row} />
               </Td>
               <Td>
                 <StatusPill status={row.status} isMine={row.handledBy === user?.userId} />

@@ -1605,7 +1605,7 @@ export interface paths {
         head?: never;
         /**
          * Change a campaign
-         * @description See CampaignPatch for which fields may change in which status. A field the status locks answers 409 CAMPAIGN_FIELD_LOCKED with params.fields; a changed callingWindow is held to the outer calling hours again, and a changed didId or ringTimeoutSec to the rules of create. The change applies to later admissions: a window narrowed on a RUNNING campaign stops new calls outside it at once, and calls already in flight finish. A changed window is also applied to the contacts already waiting, so a window widened after it closed dials them again at once: each pending contact is due at the first moment the new window allows and its retry interval has passed, never earlier, and a contact held by the cross-campaign frequency window or the daily dial cap stays held. nextDialAt and activity follow with the dialer's next pass, so they are read with a later GET; the response to this request may still carry the earlier ones. On a PAUSED campaign the change takes effect when it is resumed. Needs campaigns:write.
+         * @description See CampaignPatch for which fields may change in which status. A field the status locks answers 409 CAMPAIGN_FIELD_LOCKED with params.fields; a changed callingWindow is held to the outer calling hours again, and a changed didId or ringTimeoutSec to the rules of create. A changed callbackLeadIntents applies to every call whose lead becomes final afterwards. Any other change applies to later admissions: a window narrowed on a RUNNING campaign stops new calls outside it at once, and calls already in flight finish. A changed window is also applied to the contacts already waiting, so a window widened after it closed dials them again at once: each pending contact is due at the first moment the new window allows and its retry interval has passed, never earlier, and a contact held by the cross-campaign frequency window or the daily dial cap stays held. nextDialAt and activity follow with the dialer's next pass, so they are read with a later GET; the response to this request may still carry the earlier ones. On a PAUSED campaign the change takes effect when it is resumed. Needs campaigns:write.
          */
         patch: operations["updateCampaign"];
         trace?: never;
@@ -3194,6 +3194,8 @@ export interface components {
             message: string;
             /** @description The name the caller gave the bot, as the bot heard it; absent when none was given. */
             callerName?: string;
+            /** @description The lead of the campaign call that filed this callback, as it was when the callback was filed; it does not change afterwards. Absent on a callback the bot took from a caller. */
+            leadIntent?: components["schemas"]["CampaignCallbackLeadIntent"];
             status: components["schemas"]["CallbackStatus"];
             /** Format: date-time */
             createdAt: string;
@@ -3932,6 +3934,11 @@ export interface components {
          */
         CampaignLeadIntent: "HIGH" | "MEDIUM" | "LOW" | "NONE" | "DO_NOT_CALL";
         /**
+         * @description A lead that can file a callback (CampaignLeadIntent). LOW, NONE and DO_NOT_CALL never do.
+         * @enum {string}
+         */
+        CampaignCallbackLeadIntent: "HIGH" | "MEDIUM";
+        /**
          * @description What the platform's text model said, after a campaign call ended, about the lead the flow recorded or, for a call that recorded none, about whether the callee agreed to the offer. Only a call the bot handled alone is judged, and only on a deployment with a text model configured: a call that recorded a lead the deployment judges (HIGH, MEDIUM or both, by configuration), and a call that lasted at least the deployment's minimum duration (20 seconds unless configured, off at 0) whatever lead it recorded, including none; every other call has no verdict. The model reads the callee's and the bot's words of the transcript, never a tool call, and the lead the flow declared.
          *
          *     - PENDING: the call has ended and the verdict is awaited, for at most 30 seconds.
@@ -4044,9 +4051,11 @@ export interface components {
             retryPolicy: components["schemas"]["CampaignRetryPolicy"];
             /**
              * Format: uuid
-             * @description The queue a HIGH lead's callback is filed under. Absent when none is set.
+             * @description The queue the callbacks of this campaign's leads (callbackLeadIntents) are filed under. Absent when none is set.
              */
             followUpQueueId?: string;
+            /** @description The leads that file a callback, HIGH before MEDIUM. When a call's CDR is written, or on a judged call when the verdict is reached or its deadline passes (CampaignLeadVerdict), the call files one callback if its lead is then one of these. The value read is the campaign's at that moment: a change files nothing for calls whose lead was already final, and takes back no callback. */
+            callbackLeadIntents: components["schemas"]["CampaignCallbackLeadIntent"][];
             /** Format: date-time */
             createdAt: string;
             /**
@@ -4098,8 +4107,15 @@ export interface components {
             defaultCountryCode?: string;
             /** Format: uuid */
             followUpQueueId?: string;
+            /**
+             * @description The leads that file a callback (Campaign.callbackLeadIntents). Omitted: HIGH alone. An empty list, a value listed twice and null are refused; the order does not matter.
+             * @default [
+             *       "HIGH"
+             *     ]
+             */
+            callbackLeadIntents?: components["schemas"]["CampaignCallbackLeadIntent"][];
         };
-        /** @description A change to a campaign. Fields present replace the stored ones; fields absent are left alone; null clears defaultCountryCode and followUpQueueId (the only two that can be unset). callingWindow and retryPolicy replace the stored object as a whole. In DRAFT every field may change; in RUNNING and PAUSED only maxConcurrent, callingWindow and retryPolicy, and they affect later admissions, not calls in flight; in a terminal status none. A field sent with the value it already has is not a change. */
+        /** @description A change to a campaign. Fields present replace the stored ones; fields absent are left alone; null clears defaultCountryCode and followUpQueueId (the only two that can be unset). callingWindow, retryPolicy and callbackLeadIntents replace the stored value as a whole. In DRAFT every field may change; in RUNNING and PAUSED only maxConcurrent, callingWindow and retryPolicy, which affect later admissions and not calls in flight, and callbackLeadIntents, which also decides for the calls in flight and the calls still being judged; in a terminal status none. A field sent with the value it already has is not a change. */
         CampaignPatch: {
             name?: string;
             /**
@@ -4117,6 +4133,8 @@ export interface components {
             defaultCountryCode?: string | null;
             /** Format: uuid */
             followUpQueueId?: string | null;
+            /** @description The leads that file a callback, replacing the stored list as a whole (Campaign.callbackLeadIntents). The order does not matter. */
+            callbackLeadIntents?: components["schemas"]["CampaignCallbackLeadIntent"][];
         };
         CampaignList: {
             items: components["schemas"]["Campaign"][];
@@ -4158,7 +4176,7 @@ export interface components {
             leadNotes?: string;
             /**
              * Format: uuid
-             * @description The call of this contact's latest finished attempt, or null before its first attempt has finished. It changes with every attempt, so after a retry it names the retry's call. A call that recorded a lead ends its contact, whatever the call's outcome, so when leadIntent is set it is this call's. Not every attempt is a call that took place: after a DNC_SKIPPED, INVALID_NUMBER, ORIGINATE_FAILED or UNKNOWN attempt the ledger may hold no CDR for it. A HIGH lead's callback is found with listCallbacks?callId=.
+             * @description The call of this contact's latest finished attempt, or null before its first attempt has finished. It changes with every attempt, so after a retry it names the retry's call. A call that recorded a lead ends its contact, whatever the call's outcome, so when leadIntent is set it is this call's. Not every attempt is a call that took place: after a DNC_SKIPPED, INVALID_NUMBER, ORIGINATE_FAILED or UNKNOWN attempt the ledger may hold no CDR for it. The callback a HIGH or MEDIUM lead filed, if the campaign's callbackLeadIntents listed the lead, is found with listCallbacks?callId=.
              */
             lastCallId: string | null;
             /**
@@ -4296,7 +4314,7 @@ export interface components {
             /** @description Contacts by the lead their calls recorded (leadIntent). Each count is the total of listCampaignContacts with that leadIntent. A contact no call recorded a lead for is in none. */
             contactsByLeadIntent: components["schemas"]["CampaignLeadIntentCount"][];
             optOuts: components["schemas"]["CampaignOptOutCounts"];
-            /** @description The callbacks the campaign's calls filed, by their status now; together, every callback filed. In a campaign only a HIGH lead files one, when its call ends, on the follow-up queue. Each is the callback listCallbacks returns for the callId of one of the campaign's attempts, which for a HIGH lead is the contact's lastCallId. */
+            /** @description The callbacks the campaign's calls filed, by their status now; together, every callback filed. In a campaign only a lead its callbackLeadIntents listed when the lead became final files one, on the follow-up queue. Each is the callback listCallbacks returns for the callId of one of the campaign's attempts, which for a lead is the contact's lastCallId. */
             callbacksByStatus: components["schemas"]["CampaignCallbackStatusCount"][];
         };
         /**
@@ -6919,7 +6937,7 @@ export interface operations {
             query?: {
                 /** @description Omitted or empty returns every status. */
                 status?: components["schemas"]["CallbackStatus"];
-                /** @description Only the callbacks filed by this call; omitted lists every call's. A campaign call files at most one (its HIGH lead's), so a contact's lastCallId resolves to that callback or to an empty list. */
+                /** @description Only the callbacks filed by this call; omitted lists every call's. A campaign call files at most one (its lead's, when the campaign's callbackLeadIntents lists it), so a contact's lastCallId resolves to that callback or to an empty list. */
                 callId?: string;
                 /** @description At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50. */
                 limit?: number;

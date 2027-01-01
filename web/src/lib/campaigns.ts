@@ -50,6 +50,10 @@ export const CONTACT_STATUSES: CampaignContactStatus[] = [
   'ACTIVE', 'DONE', 'EXHAUSTED', 'INVALID_NUMBER', 'DNC',
 ]
 export const LEAD_INTENTS: CampaignLeadIntent[] = ['HIGH', 'MEDIUM', 'LOW', 'NONE', 'DO_NOT_CALL']
+
+/** The leads a campaign may file a callback for, in the contract's order. */
+export type CallbackLeadIntent = components['schemas']['CampaignCallbackLeadIntent']
+export const CALLBACK_LEAD_INTENTS: CallbackLeadIntent[] = ['HIGH', 'MEDIUM']
 /**
  * Every outcome, in the contract's order, which is the order the outcome
  * summary's lists come in. MACHINE_ANSWERED (an answered, billed call the
@@ -440,21 +444,21 @@ export function campaignPayloadOf(event: {
 
 export type CampaignField =
   | 'name' | 'didId' | 'timeZone' | 'callingWindow' | 'maxConcurrent' | 'ringTimeoutSec'
-  | 'retryPolicy' | 'defaultCountryCode' | 'followUpQueueId'
+  | 'retryPolicy' | 'defaultCountryCode' | 'followUpQueueId' | 'callbackLeadIntents'
 
 export const CAMPAIGN_FIELDS: CampaignField[] = [
   'name', 'didId', 'timeZone', 'callingWindow', 'maxConcurrent', 'ringTimeoutSec',
-  'retryPolicy', 'defaultCountryCode', 'followUpQueueId',
+  'retryPolicy', 'defaultCountryCode', 'followUpQueueId', 'callbackLeadIntents',
 ]
 
 /** What may still change in RUNNING and PAUSED (docs/design/10-campaigns.md section 14). */
 const LIVE_EDITABLE: ReadonlySet<CampaignField> = new Set([
-  'maxConcurrent', 'callingWindow', 'retryPolicy',
+  'maxConcurrent', 'callingWindow', 'retryPolicy', 'callbackLeadIntents',
 ])
 
 /**
  * Whether a field may be edited in this status, exactly as the API decides it:
- * every field in DRAFT, three in RUNNING and PAUSED, none once finished.
+ * every field in DRAFT, four in RUNNING and PAUSED, none once finished.
  */
 export function isFieldEditable(status: CampaignStatus | undefined, field: CampaignField): boolean {
   if (status === undefined || status === 'DRAFT') return true
@@ -545,6 +549,7 @@ export interface CampaignForm {
   ringTimeoutSec: string
   defaultCountryCode: string
   followUpQueueId: string
+  callbackLeadIntents: CallbackLeadIntent[]
   /** Create only: leave the retry policy to the deployment's defaults. */
   isDefaultRetry: boolean
   maxAttempts: string
@@ -615,6 +620,9 @@ const EMPTY_RETRY_FIELDS: ReturnType<typeof retryFields> = {
   backoffCapSec: '',
 }
 
+/** What a campaign created without the field files for (the contract's default). */
+const DEFAULT_CALLBACK_LEAD_INTENTS: CallbackLeadIntent[] = ['HIGH']
+
 export function blankForm(timeZone: string): CampaignForm {
   return {
     name: '',
@@ -626,6 +634,7 @@ export function blankForm(timeZone: string): CampaignForm {
     ringTimeoutSec: '',
     defaultCountryCode: '',
     followUpQueueId: '',
+    callbackLeadIntents: [...DEFAULT_CALLBACK_LEAD_INTENTS],
     isDefaultRetry: true,
     ...EMPTY_RETRY_FIELDS,
   }
@@ -642,6 +651,7 @@ export function formFrom(campaign: Campaign): CampaignForm {
     ringTimeoutSec: String(campaign.ringTimeoutSec),
     defaultCountryCode: campaign.defaultCountryCode ?? '',
     followUpQueueId: campaign.followUpQueueId ?? '',
+    callbackLeadIntents: [...campaign.callbackLeadIntents],
     isDefaultRetry: false,
     ...retryFields(campaign.retryPolicy),
   }
@@ -685,6 +695,10 @@ export const windowOf = (form: CampaignForm): CampaignCallingWindow => ({
   ranges: form.ranges.map((r) => ({ start: r.start, end: r.end })),
 })
 
+/** The chosen intents in the contract's order, whichever was ticked first. */
+const callbackLeadIntentsOf = (form: CampaignForm): CallbackLeadIntent[] =>
+  CALLBACK_LEAD_INTENTS.filter((i) => form.callbackLeadIntents.includes(i))
+
 /** The create body: required fields always, optional ones only when filled. */
 export function createBodyOf(form: CampaignForm): CampaignWrite {
   const body: CampaignWrite = {
@@ -699,6 +713,8 @@ export function createBodyOf(form: CampaignForm): CampaignWrite {
   if (ring !== undefined) body.ringTimeoutSec = ring
   if (form.defaultCountryCode.trim() !== '') body.defaultCountryCode = form.defaultCountryCode.trim()
   if (form.followUpQueueId !== '') body.followUpQueueId = form.followUpQueueId
+  const callbackLeadIntents = callbackLeadIntentsOf(form)
+  if (!sameJSON(callbackLeadIntents, DEFAULT_CALLBACK_LEAD_INTENTS)) body.callbackLeadIntents = callbackLeadIntents
   if (!form.isDefaultRetry) body.retryPolicy = retryPolicyOf(form)
   return body
 }
@@ -744,6 +760,9 @@ export function patchOf(original: Campaign, form: CampaignForm): CampaignPatch {
   }
   if (can('followUpQueueId') && form.followUpQueueId !== (original.followUpQueueId ?? '')) {
     patch.followUpQueueId = form.followUpQueueId === '' ? null : form.followUpQueueId
+  }
+  if (can('callbackLeadIntents') && !sameJSON(callbackLeadIntentsOf(form), original.callbackLeadIntents)) {
+    patch.callbackLeadIntents = callbackLeadIntentsOf(form)
   }
   return patch
 }
@@ -819,6 +838,8 @@ export interface FormProblems {
   outsideRanges: number[]
   maxConcurrent?: boolean
   ringTimeoutSec?: boolean
+  /** No lead is chosen to file a callback for. */
+  callbackLeadIntents?: boolean
 }
 
 const isOutside = (text: string, limit: { min: number; max: number }): boolean => {
@@ -827,9 +848,10 @@ const isOutside = (text: string, limit: { min: number; max: number }): boolean =
 }
 
 /**
- * What the settings let the form refuse before the request. Only a field the
+ * What the form refuses before the request: no callback lead chosen, and what
+ * the settings rule out. Only a field the
  * operator can change AND has changed from the stored campaign is judged, as
- * the server judges only what a write carries. Without settings nothing is
+ * the server judges only what a write carries. Without settings nothing else is
  * judged; the server's 422 remains the backstop for every rule.
  */
 export function formProblems(
@@ -838,8 +860,9 @@ export function formProblems(
   original?: Campaign,
 ): FormProblems {
   const problems: FormProblems = { outsideRanges: [] }
-  if (!settings) return problems
   const can = (field: CampaignField) => isFieldEditable(original?.status, field)
+  if (can('callbackLeadIntents') && form.callbackLeadIntents.length === 0) problems.callbackLeadIntents = true
+  if (!settings) return problems
   if (can('callingWindow') && (!original || !sameJSON(windowOf(form).ranges, original.callingWindow.ranges.map((r) => ({ start: r.start, end: r.end }))))) {
     problems.outsideRanges = rangesOutsideHours(form.ranges, settings.outboundHours)
   }
@@ -856,6 +879,7 @@ export function formProblems(
 
 export const hasProblems = (p: FormProblems): boolean =>
   p.outsideRanges.length > 0 || Boolean(p.maxConcurrent) || Boolean(p.ringTimeoutSec)
+  || Boolean(p.callbackLeadIntents)
 
 // --- Words ---------------------------------------------------------------------
 

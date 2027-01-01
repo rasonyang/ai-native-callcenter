@@ -131,9 +131,8 @@ func (j *LeadJudgeStore) PendingLeadJudgements(ctx context.Context, limit int) (
 // transaction: the verdict, its reason and, for NOT_JUDGED, its cause (required
 // then, refused with any other verdict), the effective lead it leaves
 // (campaign.LeadAfterVerdict), the contact's lead while this attempt is still
-// its latest, the callback a lead still HIGH files (only a declared HIGH can
-// be: the judge never creates one), and the call's webhook deliveries rebuilt
-// from the rows and released. A call that declared no lead and is not
+// its latest, the callback that lead files if the campaign calls it back, and
+// the call's webhook deliveries rebuilt from the rows and released. A call that declared no lead and is not
 // CONFIRMED keeps no lead: its attempt's lead stays unset.
 //
 // It applies only while the judgement is PENDING and its deadline (the
@@ -194,8 +193,8 @@ func (j *LeadJudgeStore) ApplyLeadVerdict(ctx context.Context, callID uuid.UUID,
 }
 
 // ExpireLeadJudgements settles up to limit owed judgements whose deadline has
-// passed as NOT_JUDGED, cause DEADLINE_PASSED: the declared lead stands and a
-// HIGH one files its callback. Their webhook deliveries are left as they are: queued while the
+// passed as NOT_JUDGED, cause DEADLINE_PASSED: the declared lead stands and
+// files its callback if the campaign calls it back. Their webhook deliveries are left as they are: queued while the
 // verdict was awaited, they already say NOT_JUDGED, and go out by themselves
 // when their hold ends. It returns the calls it settled.
 func (j *LeadJudgeStore) ExpireLeadJudgements(ctx context.Context, limit int) ([]uuid.UUID, error) {
@@ -230,8 +229,8 @@ func (j *LeadJudgeStore) ExpireLeadJudgements(ctx context.Context, limit int) ([
 
 // settleJudgedLead applies a settled judgement beyond the attempt row, in the
 // caller's transaction: the contact's lead when it moved and this attempt is
-// still the contact's latest, and the callback of a lead that is still HIGH
-// (the one leadSideEffects held back while the judgement was owed). Retry and
+// still the contact's latest, and the callback leadSideEffects held back while
+// the judgement was owed, if the campaign calls the final lead back. Retry and
 // redial state are not recomputed: the call was answered.
 func settleJudgedLead(ctx context.Context, q *queries.Queries, row queries.CampaignAttempt, declared campaign.LeadIntent) error {
 	lead := campaign.LeadIntent(deref(row.LeadIntent))
@@ -247,7 +246,7 @@ func settleJudgedLead(ctx context.Context, q *queries.Queries, row queries.Campa
 			return fmt.Errorf("move the contact's lead: %w", err)
 		}
 	}
-	if lead != campaign.LeadHigh {
+	if !isInterest(lead) {
 		return nil
 	}
 	camRow, err := q.GetCampaign(ctx, row.CampaignID)

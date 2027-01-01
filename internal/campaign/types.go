@@ -158,11 +158,14 @@ type Campaign struct {
 	RingTimeoutSec     int
 	RetryPolicy        RetryPolicy
 	FollowUpQueueID    *uuid.UUID
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	StartedAt          *time.Time
-	FinishedAt         *time.Time
-	Contacts           ContactCounts
+	// CallbackLeadIntents are the leads that file a callback, HIGH before
+	// MEDIUM. Read when a callback would be filed.
+	CallbackLeadIntents []LeadIntent
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	StartedAt           *time.Time
+	FinishedAt          *time.Time
+	Contacts            ContactCounts
 	// Progress is the dialer's read-only account of the campaign; the zero
 	// value when the dialer has no view.
 	Progress Progress

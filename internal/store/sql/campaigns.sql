@@ -7,8 +7,9 @@
 -- name: InsertCampaign :one
 INSERT INTO campaigns (id, name, did_id, status, time_zone, calling_window,
                        default_country_code, max_concurrent, ring_timeout_sec,
-                       retry_policy, follow_up_queue_id)
-VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10)
+                       retry_policy, follow_up_queue_id, callback_lead_intents)
+VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10,
+        COALESCE(sqlc.narg('callback_lead_intents')::text[], '{HIGH}'))
 RETURNING id;
 
 -- Every column of the campaign a reader needs, without owner_instance_id: the
@@ -16,7 +17,7 @@ RETURNING id;
 -- name: GetCampaign :one
 SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window,
        c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy,
-       c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at,
+       c.follow_up_queue_id, c.callback_lead_intents, c.created_at, c.updated_at, c.started_at, c.finished_at,
        d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
@@ -35,7 +36,7 @@ FOR UPDATE OF c;
 UPDATE campaigns
 SET name = $2, did_id = $3, time_zone = $4, calling_window = $5,
     default_country_code = $6, max_concurrent = $7, ring_timeout_sec = $8,
-    retry_policy = $9, follow_up_queue_id = $10, updated_at = now()
+    retry_policy = $9, follow_up_queue_id = $10, callback_lead_intents = $11, updated_at = now()
 WHERE id = $1;
 
 -- name: ListCampaigns :many
@@ -210,7 +211,7 @@ WHERE campaign_id = sqlc.arg('campaign_id') AND state = 'FINISHED'
 GROUP BY day, outcome, lead_intent, hangup_cause, sip_status, ended_by, bot_opening, talk_band;
 
 -- The callbacks the campaign's calls filed, by status. A campaign call files
--- at most one, for a HIGH lead (InsertCallbackForCall), under its own call id,
+-- at most one, for its lead (InsertCallbackForCall), under its own call id,
 -- so they are found through the attempts' call ids and never by phone number.
 -- name: CampaignCallbackStatuses :many
 SELECT cb.status, count(*)::bigint AS n

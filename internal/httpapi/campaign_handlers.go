@@ -67,16 +67,24 @@ func (s *Server) ListCampaigns(w http.ResponseWriter, r *http.Request, params ap
 // CreateCampaign stores a DRAFT campaign.
 func (s *Server) CreateCampaign(w http.ResponseWriter, r *http.Request) {
 	var in api.CampaignWrite
-	if _, ok := decodeCampaignBody(w, r, &in); !ok {
+	present, ok := decodeCampaignBody(w, r, &in)
+	if !ok {
+		return
+	}
+	if isNull(present["callbackLeadIntents"]) {
+		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed,
+			"callbackLeadIntents cannot be null; leave it out for the default",
+			map[string]any{"field": "callbackLeadIntents", "rule": "NOT_NULLABLE"})
 		return
 	}
 	n := campaign.New{
 		Name: in.Name, DIDID: in.DIDID, TimeZone: in.TimeZone,
-		CallingWindow:      callingWindowIn(in.CallingWindow),
-		DefaultCountryCode: deref(in.DefaultCountryCode),
-		MaxConcurrent:      in.MaxConcurrent,
-		RingTimeoutSec:     in.RingTimeoutSec,
-		FollowUpQueueID:    in.FollowUpQueueID,
+		CallingWindow:       callingWindowIn(in.CallingWindow),
+		DefaultCountryCode:  deref(in.DefaultCountryCode),
+		MaxConcurrent:       in.MaxConcurrent,
+		RingTimeoutSec:      in.RingTimeoutSec,
+		FollowUpQueueID:     in.FollowUpQueueID,
+		CallbackLeadIntents: callbackLeadIntentsIn(in.CallbackLeadIntents),
 	}
 	if in.RetryPolicy != nil {
 		p := retryPolicyIn(*in.RetryPolicy)
@@ -138,6 +146,7 @@ func (s *Server) UpdateCampaign(w http.ResponseWriter, r *http.Request, campaign
 	patch := campaign.Patch{
 		Name: in.Name, DIDID: in.DIDID, TimeZone: in.TimeZone,
 		MaxConcurrent: in.MaxConcurrent, RingTimeoutSec: in.RingTimeoutSec,
+		CallbackLeadIntents: callbackLeadIntentsIn(in.CallbackLeadIntents),
 	}
 	if in.CallingWindow != nil {
 		cw := callingWindowIn(*in.CallingWindow)
@@ -159,7 +168,7 @@ func (s *Server) UpdateCampaign(w http.ResponseWriter, r *http.Request, campaign
 	}
 	// A field named with null that is not one of the two clearable ones is not
 	// a request to clear it.
-	for _, name := range []string{"name", "didId", "timeZone", "callingWindow", "maxConcurrent", "ringTimeoutSec", "retryPolicy"} {
+	for _, name := range []string{"name", "didId", "timeZone", "callingWindow", "maxConcurrent", "ringTimeoutSec", "retryPolicy", "callbackLeadIntents"} {
 		if isNull(present[name]) {
 			writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed,
 				name+" cannot be null; leave it out to keep it", map[string]any{"field": name, "rule": "NOT_NULLABLE"})
@@ -673,6 +682,19 @@ func campaignSettingsOut(st campaign.Settings) api.CampaignSettings {
 	return out
 }
 
+// callbackLeadIntentsIn keeps an absent list (nil) apart from an empty one,
+// which is refused.
+func callbackLeadIntentsIn(in *[]api.CampaignCallbackLeadIntent) []campaign.LeadIntent {
+	if in == nil {
+		return nil
+	}
+	out := make([]campaign.LeadIntent, len(*in))
+	for i, intent := range *in {
+		out[i] = campaign.LeadIntent(intent)
+	}
+	return out
+}
+
 func campaignOut(c campaign.Campaign) api.Campaign {
 	days := make([]api.Weekday, len(c.CallingWindow.Days))
 	for i, d := range c.CallingWindow.Days {
@@ -687,13 +709,17 @@ func campaignOut(c campaign.Campaign) api.Campaign {
 		Status: api.CampaignStatus(c.Status), TimeZone: c.TimeZone,
 		CallingWindow: api.CampaignCallingWindow{Days: days, Ranges: ranges},
 		MaxConcurrent: c.MaxConcurrent, RingTimeoutSec: c.RingTimeoutSec,
-		RetryPolicy:     retryPolicyOut(c.RetryPolicy),
-		FollowUpQueueID: c.FollowUpQueueID,
-		CreatedAt:       c.CreatedAt, StartedAt: c.StartedAt, FinishedAt: c.FinishedAt,
+		RetryPolicy:         retryPolicyOut(c.RetryPolicy),
+		FollowUpQueueID:     c.FollowUpQueueID,
+		CallbackLeadIntents: make([]api.CampaignCallbackLeadIntent, len(c.CallbackLeadIntents)),
+		CreatedAt:           c.CreatedAt, StartedAt: c.StartedAt, FinishedAt: c.FinishedAt,
 		Contacts: api.CampaignContactCounts{
 			Total: c.Contacts.Total, Active: c.Contacts.Active, Done: c.Contacts.Done,
 			Exhausted: c.Contacts.Exhausted, InvalidNumber: c.Contacts.InvalidNumber, DNC: c.Contacts.DNC,
 		},
+	}
+	for i, intent := range c.CallbackLeadIntents {
+		out.CallbackLeadIntents[i] = api.CampaignCallbackLeadIntent(intent)
 	}
 	switch {
 	case c.Status == campaign.StatusRunning && c.Progress.Activity != "":

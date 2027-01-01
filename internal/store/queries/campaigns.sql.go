@@ -87,7 +87,7 @@ type CampaignCallbackStatusesRow struct {
 }
 
 // The callbacks the campaign's calls filed, by status. A campaign call files
-// at most one, for a HIGH lead (InsertCallbackForCall), under its own call id,
+// at most one, for its lead (InsertCallbackForCall), under its own call id,
 // so they are found through the attempts' call ids and never by phone number.
 func (q *Queries) CampaignCallbackStatuses(ctx context.Context, arg CampaignCallbackStatusesParams) ([]CampaignCallbackStatusesRow, error) {
 	rows, err := q.db.Query(ctx, campaignCallbackStatuses, arg.CampaignID, arg.IsTestNumber)
@@ -412,7 +412,7 @@ func (q *Queries) ExistingCampaignContacts(ctx context.Context, arg ExistingCamp
 const getCampaign = `-- name: GetCampaign :one
 SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window,
        c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy,
-       c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at,
+       c.follow_up_queue_id, c.callback_lead_intents, c.created_at, c.updated_at, c.started_at, c.finished_at,
        d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
@@ -420,23 +420,24 @@ WHERE c.id = $1
 `
 
 type GetCampaignRow struct {
-	ID                 uuid.UUID          `json:"id"`
-	Name               string             `json:"name"`
-	DidID              uuid.UUID          `json:"didId"`
-	Status             string             `json:"status"`
-	PauseReason        *string            `json:"pauseReason"`
-	TimeZone           string             `json:"timeZone"`
-	CallingWindow      []byte             `json:"callingWindow"`
-	DefaultCountryCode *string            `json:"defaultCountryCode"`
-	MaxConcurrent      int32              `json:"maxConcurrent"`
-	RingTimeoutSec     int32              `json:"ringTimeoutSec"`
-	RetryPolicy        []byte             `json:"retryPolicy"`
-	FollowUpQueueID    *uuid.UUID         `json:"followUpQueueId"`
-	CreatedAt          pgtype.Timestamptz `json:"createdAt"`
-	UpdatedAt          pgtype.Timestamptz `json:"updatedAt"`
-	StartedAt          pgtype.Timestamptz `json:"startedAt"`
-	FinishedAt         pgtype.Timestamptz `json:"finishedAt"`
-	DidNumber          string             `json:"didNumber"`
+	ID                  uuid.UUID          `json:"id"`
+	Name                string             `json:"name"`
+	DidID               uuid.UUID          `json:"didId"`
+	Status              string             `json:"status"`
+	PauseReason         *string            `json:"pauseReason"`
+	TimeZone            string             `json:"timeZone"`
+	CallingWindow       []byte             `json:"callingWindow"`
+	DefaultCountryCode  *string            `json:"defaultCountryCode"`
+	MaxConcurrent       int32              `json:"maxConcurrent"`
+	RingTimeoutSec      int32              `json:"ringTimeoutSec"`
+	RetryPolicy         []byte             `json:"retryPolicy"`
+	FollowUpQueueID     *uuid.UUID         `json:"followUpQueueId"`
+	CallbackLeadIntents []string           `json:"callbackLeadIntents"`
+	CreatedAt           pgtype.Timestamptz `json:"createdAt"`
+	UpdatedAt           pgtype.Timestamptz `json:"updatedAt"`
+	StartedAt           pgtype.Timestamptz `json:"startedAt"`
+	FinishedAt          pgtype.Timestamptz `json:"finishedAt"`
+	DidNumber           string             `json:"didNumber"`
 }
 
 // Every column of the campaign a reader needs, without owner_instance_id: the
@@ -457,6 +458,7 @@ func (q *Queries) GetCampaign(ctx context.Context, id uuid.UUID) (GetCampaignRow
 		&i.RingTimeoutSec,
 		&i.RetryPolicy,
 		&i.FollowUpQueueID,
+		&i.CallbackLeadIntents,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.StartedAt,
@@ -467,7 +469,7 @@ func (q *Queries) GetCampaign(ctx context.Context, id uuid.UUID) (GetCampaignRow
 }
 
 const getCampaignForUpdate = `-- name: GetCampaignForUpdate :one
-SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, c.owner_instance_id, d.number AS did_number
+SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, c.owner_instance_id, c.callback_lead_intents, d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
 WHERE c.id = $1
@@ -502,6 +504,7 @@ func (q *Queries) GetCampaignForUpdate(ctx context.Context, id uuid.UUID) (GetCa
 		&i.Campaign.StartedAt,
 		&i.Campaign.FinishedAt,
 		&i.Campaign.OwnerInstanceID,
+		&i.Campaign.CallbackLeadIntents,
 		&i.DidNumber,
 	)
 	return i, err
@@ -537,22 +540,24 @@ const insertCampaign = `-- name: InsertCampaign :one
 
 INSERT INTO campaigns (id, name, did_id, status, time_zone, calling_window,
                        default_country_code, max_concurrent, ring_timeout_sec,
-                       retry_policy, follow_up_queue_id)
-VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10)
+                       retry_policy, follow_up_queue_id, callback_lead_intents)
+VALUES ($1, $2, $3, 'DRAFT', $4, $5, $6, $7, $8, $9, $10,
+        COALESCE($11::text[], '{HIGH}'))
 RETURNING id
 `
 
 type InsertCampaignParams struct {
-	ID                 uuid.UUID  `json:"id"`
-	Name               string     `json:"name"`
-	DidID              uuid.UUID  `json:"didId"`
-	TimeZone           string     `json:"timeZone"`
-	CallingWindow      []byte     `json:"callingWindow"`
-	DefaultCountryCode *string    `json:"defaultCountryCode"`
-	MaxConcurrent      int32      `json:"maxConcurrent"`
-	RingTimeoutSec     int32      `json:"ringTimeoutSec"`
-	RetryPolicy        []byte     `json:"retryPolicy"`
-	FollowUpQueueID    *uuid.UUID `json:"followUpQueueId"`
+	ID                  uuid.UUID  `json:"id"`
+	Name                string     `json:"name"`
+	DidID               uuid.UUID  `json:"didId"`
+	TimeZone            string     `json:"timeZone"`
+	CallingWindow       []byte     `json:"callingWindow"`
+	DefaultCountryCode  *string    `json:"defaultCountryCode"`
+	MaxConcurrent       int32      `json:"maxConcurrent"`
+	RingTimeoutSec      int32      `json:"ringTimeoutSec"`
+	RetryPolicy         []byte     `json:"retryPolicy"`
+	FollowUpQueueID     *uuid.UUID `json:"followUpQueueId"`
+	CallbackLeadIntents []string   `json:"callbackLeadIntents"`
 }
 
 // SPDX-License-Identifier: Apache-2.0
@@ -571,6 +576,7 @@ func (q *Queries) InsertCampaign(ctx context.Context, arg InsertCampaignParams) 
 		arg.RingTimeoutSec,
 		arg.RetryPolicy,
 		arg.FollowUpQueueID,
+		arg.CallbackLeadIntents,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -726,7 +732,7 @@ func (q *Queries) ListCampaignContacts(ctx context.Context, arg ListCampaignCont
 }
 
 const listCampaigns = `-- name: ListCampaigns :many
-SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, c.owner_instance_id, d.number AS did_number
+SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, c.owner_instance_id, c.callback_lead_intents, d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
 WHERE ($1::text = '' OR c.status = $1)
@@ -772,6 +778,7 @@ func (q *Queries) ListCampaigns(ctx context.Context, arg ListCampaignsParams) ([
 			&i.Campaign.StartedAt,
 			&i.Campaign.FinishedAt,
 			&i.Campaign.OwnerInstanceID,
+			&i.Campaign.CallbackLeadIntents,
 			&i.DidNumber,
 		); err != nil {
 			return nil, err
@@ -855,21 +862,22 @@ const updateCampaign = `-- name: UpdateCampaign :execrows
 UPDATE campaigns
 SET name = $2, did_id = $3, time_zone = $4, calling_window = $5,
     default_country_code = $6, max_concurrent = $7, ring_timeout_sec = $8,
-    retry_policy = $9, follow_up_queue_id = $10, updated_at = now()
+    retry_policy = $9, follow_up_queue_id = $10, callback_lead_intents = $11, updated_at = now()
 WHERE id = $1
 `
 
 type UpdateCampaignParams struct {
-	ID                 uuid.UUID  `json:"id"`
-	Name               string     `json:"name"`
-	DidID              uuid.UUID  `json:"didId"`
-	TimeZone           string     `json:"timeZone"`
-	CallingWindow      []byte     `json:"callingWindow"`
-	DefaultCountryCode *string    `json:"defaultCountryCode"`
-	MaxConcurrent      int32      `json:"maxConcurrent"`
-	RingTimeoutSec     int32      `json:"ringTimeoutSec"`
-	RetryPolicy        []byte     `json:"retryPolicy"`
-	FollowUpQueueID    *uuid.UUID `json:"followUpQueueId"`
+	ID                  uuid.UUID  `json:"id"`
+	Name                string     `json:"name"`
+	DidID               uuid.UUID  `json:"didId"`
+	TimeZone            string     `json:"timeZone"`
+	CallingWindow       []byte     `json:"callingWindow"`
+	DefaultCountryCode  *string    `json:"defaultCountryCode"`
+	MaxConcurrent       int32      `json:"maxConcurrent"`
+	RingTimeoutSec      int32      `json:"ringTimeoutSec"`
+	RetryPolicy         []byte     `json:"retryPolicy"`
+	FollowUpQueueID     *uuid.UUID `json:"followUpQueueId"`
+	CallbackLeadIntents []string   `json:"callbackLeadIntents"`
 }
 
 func (q *Queries) UpdateCampaign(ctx context.Context, arg UpdateCampaignParams) (int64, error) {
@@ -884,6 +892,7 @@ func (q *Queries) UpdateCampaign(ctx context.Context, arg UpdateCampaignParams) 
 		arg.RingTimeoutSec,
 		arg.RetryPolicy,
 		arg.FollowUpQueueID,
+		arg.CallbackLeadIntents,
 	)
 	if err != nil {
 		return 0, err

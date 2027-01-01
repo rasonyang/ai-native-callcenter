@@ -273,7 +273,7 @@ export function useCallbacks(status?: string, page: PageParams = {}) {
 
 /**
  * The callback a call filed, if any: a campaign call files at most one (its
- * HIGH lead's), so the first row is the one. Resolved by call id, never by
+ * final lead's), so the first row is the one. Resolved by call id, never by
  * phone number, which one person's several calls share.
  */
 export function useCallbackOfCall({ callId }: { callId: string | undefined }) {

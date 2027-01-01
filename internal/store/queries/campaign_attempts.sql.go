@@ -342,9 +342,9 @@ func (q *Queries) GetAttemptByCall(ctx context.Context, callID uuid.UUID) (Campa
 }
 
 const insertCallbackForCall = `-- name: InsertCallbackForCall :execrows
-INSERT INTO callbacks (id, call_id, queue_id, phone_number, message)
-SELECT $1, $5::uuid, $2, $3, $4
-WHERE NOT EXISTS (SELECT 1 FROM callbacks WHERE call_id = $5::uuid)
+INSERT INTO callbacks (id, call_id, queue_id, phone_number, message, lead_intent)
+SELECT $1, $6::uuid, $2, $3, $4, $5
+WHERE NOT EXISTS (SELECT 1 FROM callbacks WHERE call_id = $6::uuid)
 `
 
 type InsertCallbackForCallParams struct {
@@ -352,17 +352,19 @@ type InsertCallbackForCallParams struct {
 	QueueID     *uuid.UUID `json:"queueId"`
 	PhoneNumber string     `json:"phoneNumber"`
 	Message     string     `json:"message"`
+	LeadIntent  *string    `json:"leadIntent"`
 	CallID      uuid.UUID  `json:"callId"`
 }
 
-// The follow-up of a HIGH lead. One per call: a revised CDR runs the finish
-// again and must not file a second.
+// The follow-up of a lead the campaign calls back. One per call: a revised CDR
+// runs the finish again and must not file a second.
 func (q *Queries) InsertCallbackForCall(ctx context.Context, arg InsertCallbackForCallParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertCallbackForCall,
 		arg.ID,
 		arg.QueueID,
 		arg.PhoneNumber,
 		arg.Message,
+		arg.LeadIntent,
 		arg.CallID,
 	)
 	if err != nil {
