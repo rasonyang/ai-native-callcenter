@@ -24,7 +24,7 @@ import { nationalNumber } from './phonenum'
  */
 export const EXPORT_PAGE_SIZE = 1000
 
-/** Callback lookups in flight at once, one request per HIGH lead. */
+/** Callback lookups in flight at once, one request per HIGH or MEDIUM lead. */
 export const CALLBACK_CONCURRENCY = 6
 
 /** The columns, in the order of the Leads table, then the contact's id. */
@@ -55,10 +55,12 @@ export type FetchCallbackStatus = (callId: string, signal: AbortSignal) => Promi
 
 /**
  * Whether a lead's row carries a callback status. The Leads table shows one
- * for a HIGH lead whose call is known, found by call id, never by number.
+ * for a HIGH or MEDIUM lead whose call is known, found by call id, never by
+ * number. The campaign's callbackLeadIntents is not asked: it may have changed
+ * since the call.
  */
 export function hasCallbackColumn(contact: CampaignContact): contact is CampaignContact & { lastCallId: string } {
-  return contact.leadIntent === 'HIGH' && Boolean(contact.lastCallId)
+  return (contact.leadIntent === 'HIGH' || contact.leadIntent === 'MEDIUM') && Boolean(contact.lastCallId)
 }
 
 /** One lead as the cells of its row, in LEAD_COLUMNS order. */

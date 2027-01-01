@@ -111,11 +111,11 @@ UPDATE campaign_contacts
 SET attempts = $2, system_failures = $3, updated_at = now()
 WHERE id = $1;
 
--- The follow-up of a HIGH lead. One per call: a revised CDR runs the finish
--- again and must not file a second.
+-- The follow-up of a lead the campaign calls back. One per call: a revised CDR
+-- runs the finish again and must not file a second.
 -- name: InsertCallbackForCall :execrows
-INSERT INTO callbacks (id, call_id, queue_id, phone_number, message)
-SELECT $1, sqlc.arg('call_id')::uuid, $2, $3, $4
+INSERT INTO callbacks (id, call_id, queue_id, phone_number, message, lead_intent)
+SELECT $1, sqlc.arg('call_id')::uuid, $2, $3, $4, $5
 WHERE NOT EXISTS (SELECT 1 FROM callbacks WHERE call_id = sqlc.arg('call_id')::uuid);
 
 -- A voided attempt leaves no trace.

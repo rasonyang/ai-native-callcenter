@@ -6,9 +6,9 @@ import { Field, Input, Select } from '@/components/record-dialog'
 import { Button } from '@/components/ui/button'
 import type { DID, Queue } from '@/lib/catalog'
 import {
-  INTERVAL_OUTCOMES, RETRY_OUTCOMES, WEEKDAYS, campaignFieldError, formProblems, hasProblems,
+  CALLBACK_LEAD_INTENTS, INTERVAL_OUTCOMES, RETRY_OUTCOMES, WEEKDAYS, campaignFieldError, formProblems, hasProblems,
   isFieldBound, isFieldEditable, retryFields,
-  type Campaign, type CampaignField, type CampaignForm, type CampaignRetryOutcome,
+  type CallbackLeadIntent, type Campaign, type CampaignField, type CampaignForm, type CampaignRetryOutcome,
   type CampaignSettings, type CampaignStatus, type Weekday,
 } from '@/lib/campaigns'
 import { describeError } from '@/lib/errors'
@@ -160,6 +160,12 @@ export function CampaignFormView({
         ? value.retryOutcomes.filter((o) => o !== outcome)
         : [...value.retryOutcomes, outcome],
     })
+  const toggleCallbackLead = (intent: CallbackLeadIntent) =>
+    set({
+      callbackLeadIntents: value.callbackLeadIntents.includes(intent)
+        ? value.callbackLeadIntents.filter((i) => i !== intent)
+        : [...value.callbackLeadIntents, intent],
+    })
   const setRange = (index: number, patch: Partial<{ start: string; end: string }>) =>
     set({ ranges: value.ranges.map((r, i) => (i === index ? { ...r, ...patch } : r)) })
 
@@ -224,6 +230,29 @@ export function CampaignFormView({
             />
           </Field>
         </div>
+        <Field
+          label={t('campaign.form.callbackLeads')}
+          error={
+            problems.callbackLeadIntents
+              ? t('campaign.form.callbackLeadsNone')
+              : err('callbackLeadIntents')
+          }
+          hint={lockedHint('callbackLeadIntents') ?? t('campaign.form.callbackLeadsHint')}
+        >
+          <span className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1">
+            {CALLBACK_LEAD_INTENTS.map((intent) => (
+              <label key={intent} className="flex items-center gap-1.5 text-sm">
+                <input
+                  type="checkbox"
+                  disabled={!can('callbackLeadIntents')}
+                  checked={value.callbackLeadIntents.includes(intent)}
+                  onChange={() => toggleCallbackLead(intent)}
+                />
+                {t(`campaign.intents.${intent}`)}
+              </label>
+            ))}
+          </span>
+        </Field>
       </section>
 
       <section className="space-y-3 rounded-md border bg-card p-4">

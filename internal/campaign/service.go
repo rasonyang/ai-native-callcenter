@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -434,6 +435,8 @@ type New struct {
 	RingTimeoutSec     *int
 	RetryPolicy        *RetryPolicy
 	FollowUpQueueID    *uuid.UUID
+	// CallbackLeadIntents nil means HIGH alone; an empty list is refused.
+	CallbackLeadIntents []LeadIntent
 }
 
 // Patch is a change to a campaign: the fields present replace the stored ones.
@@ -451,6 +454,8 @@ type Patch struct {
 	RetryPolicy             *RetryPolicy
 	FollowUpQueueID         *uuid.UUID
 	ClearFollowUpQueue      bool
+	// CallbackLeadIntents nil leaves the stored list; an empty one is refused.
+	CallbackLeadIntents []LeadIntent
 }
 
 // Create validates and stores a DRAFT campaign.
@@ -464,8 +469,12 @@ func (s *Service) Create(ctx context.Context, in New) (Campaign, error) {
 		TimeZone: in.TimeZone, CallingWindow: in.CallingWindow,
 		DefaultCountryCode: in.DefaultCountryCode,
 		MaxConcurrent:      DefaultMaxConcurrent, RingTimeoutSec: DefaultRingTimeoutSec,
-		FollowUpQueueID: in.FollowUpQueueID,
-		RetryPolicy:     DefaultRetryPolicy(),
+		FollowUpQueueID:     in.FollowUpQueueID,
+		CallbackLeadIntents: []LeadIntent{LeadHigh},
+		RetryPolicy:         DefaultRetryPolicy(),
+	}
+	if in.CallbackLeadIntents != nil {
+		c.CallbackLeadIntents = in.CallbackLeadIntents
 	}
 	if in.RetryPolicy != nil {
 		c.RetryPolicy = *in.RetryPolicy
@@ -545,13 +554,15 @@ func (s *Service) List(ctx context.Context, f ListFilter) ([]Campaign, int64, er
 
 // mutable fields while a campaign runs or is paused; everything else is
 // locked, and while it is DRAFT nothing is.
-var mutableWhileRunning = map[string]bool{"maxConcurrent": true, "callingWindow": true, "retryPolicy": true}
+var mutableWhileRunning = map[string]bool{
+	"maxConcurrent": true, "callingWindow": true, "retryPolicy": true, "callbackLeadIntents": true,
+}
 
 // updatable lists the fields of a campaign a client may write, in the
 // contract's spelling.
 var updatable = []string{
 	"name", "didId", "timeZone", "callingWindow", "defaultCountryCode",
-	"maxConcurrent", "ringTimeoutSec", "retryPolicy", "followUpQueueId",
+	"maxConcurrent", "ringTimeoutSec", "retryPolicy", "followUpQueueId", "callbackLeadIntents",
 }
 
 // changes is a set of fields, in the contract's spelling.
@@ -559,8 +570,9 @@ type changes map[string]bool
 
 // Update applies a patch under the campaign's field locks (design 10
 // section 14): in DRAFT every field may change; in RUNNING and PAUSED only
-// maxConcurrent, callingWindow and retryPolicy, and they affect later
-// admissions, not calls in flight; in a terminal status none. A field is
+// maxConcurrent, callingWindow and retryPolicy, which affect later admissions
+// and not calls in flight, and callbackLeadIntents, which decides for every
+// lead that becomes final afterwards; in a terminal status none. A field is
 // "changed" when its new value differs from the stored one, so a client that
 // sends the whole form back is not refused for the fields it did not touch.
 func (s *Service) Update(ctx context.Context, id uuid.UUID, p Patch) (Campaign, error) {
@@ -601,6 +613,9 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, p Patch) (Campaign, 
 			next.FollowUpQueueID = nil
 		case p.FollowUpQueueID != nil:
 			next.FollowUpQueueID = p.FollowUpQueueID
+		}
+		if p.CallbackLeadIntents != nil {
+			next.CallbackLeadIntents = p.CallbackLeadIntents
 		}
 
 		// Only what differs from the stored value is validated: a client that
@@ -673,6 +688,8 @@ func differs(field string, a, b Campaign) bool {
 			return a.FollowUpQueueID != b.FollowUpQueueID
 		}
 		return *a.FollowUpQueueID != *b.FollowUpQueueID
+	case "callbackLeadIntents":
+		return !slices.Equal(a.CallbackLeadIntents, b.CallbackLeadIntents)
 	}
 	return false
 }
@@ -829,6 +846,13 @@ func (s *Service) validate(ctx context.Context, c Campaign, touched changes) (Ca
 		}
 		c.RetryPolicy = p
 	}
+	if touched["callbackLeadIntents"] {
+		intents, err := normalizeCallbackLeadIntents(c.CallbackLeadIntents)
+		if err != nil {
+			return c, err
+		}
+		c.CallbackLeadIntents = intents
+	}
 	if touched["defaultCountryCode"] && c.DefaultCountryCode != "" {
 		if err := config.ValidateDefaultCountryCode(c.DefaultCountryCode); err != nil {
 			return c, invalid("defaultCountryCode", "INVALID", "a country calling code is 1 to 3 digits, no +, got %q", c.DefaultCountryCode)
@@ -848,6 +872,29 @@ func (s *Service) validate(ctx context.Context, c Campaign, touched changes) (Ca
 		c.DIDNumber = d.Number
 	}
 	return c, nil
+}
+
+// normalizeCallbackLeadIntents checks the leads that file a callback and
+// returns them in one order, HIGH before MEDIUM.
+func normalizeCallbackLeadIntents(in []LeadIntent) ([]LeadIntent, error) {
+	const field = "callbackLeadIntents"
+	if len(in) == 0 {
+		return nil, invalid(field, "EMPTY", "at least one lead files a callback: HIGH, MEDIUM or both")
+	}
+	out := make([]LeadIntent, 0, len(in))
+	for _, i := range in {
+		if i != LeadHigh && i != LeadMedium {
+			return nil, invalid(field, "UNKNOWN_INTENT", "%q cannot file a callback; use HIGH or MEDIUM", i)
+		}
+		if slices.Contains(out, i) {
+			return nil, invalid(field, "DUPLICATE_INTENT", "%s is listed twice", i)
+		}
+		out = append(out, i)
+	}
+	slices.SortFunc(out, func(a, b LeadIntent) int {
+		return slices.Index(AllLeadIntents(), a) - slices.Index(AllLeadIntents(), b)
+	})
+	return out, nil
 }
 
 // countryCode is the country code that completes this campaign's national

@@ -30,6 +30,7 @@ function campaign(n: number, overrides: Partial<Campaign> = {}): Campaign {
     callingWindow: { days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], ranges: [{ start: '09:00', end: '18:00' }] },
     maxConcurrent: 5,
     ringTimeoutSec: 30,
+    callbackLeadIntents: ['HIGH'],
     retryPolicy: {
       maxAttempts: 3,
       maxSystemRetries: 5,

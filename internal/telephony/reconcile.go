@@ -188,13 +188,12 @@ func (a *Adapter) dumpHeaders(channelID string) (dumped, error) {
 
 // replayBridge replays the bridge the switch has two legs in, and the queue's own
 // announcement of it, each only if both legs are up and the call does not have
-// it: one it has may have ended since, and must not come back. The caller holds
-// handleMu, so that looking and replaying are one step against every other event.
-func (c *Coordinator) replayBridge(ctx context.Context, near, far dumped) {
-	// The far end is the leg created later.
-	if far.createdAt().Before(near.createdAt()) {
-		near, far = far, near
-	}
+// it: one it has may have ended since, and must not come back. members is the
+// listing of the queue missedQueueBridge named, nil when it named none or the
+// listing could not be read. The caller holds handleMu, so that looking and
+// replaying are one step against every other event.
+func (c *Coordinator) replayBridge(ctx context.Context, near, far dumped, members []QueueMember) {
+	near, far = byCreation(near, far)
 	nearID, farID := near.get("Unique-ID"), far.get("Unique-ID")
 	if !c.isUp(nearID) || !c.isUp(farID) {
 		return
@@ -205,14 +204,28 @@ func (c *Coordinator) replayBridge(ctx context.Context, near, far dumped) {
 	if far.isAnswered() && far.answeredAt().After(at) {
 		at = far.answeredAt()
 	}
-	queue, joinedAt := far.variable("cc_queue"), time.Time{}
-	if far.variable("cc_member_session_uuid") == nearID && c.isTrueOf(nearID, func(call *Call) bool {
-		stay := call.CurrentQueue()
-		joinedAt = stay.JoinedAt
-		return stay.Name == queue && stay.BridgedAt.IsZero()
+	queue, stay := far.variable("cc_queue"), QueueFacts{}
+	member, isListed := c.bridgedMember(members, nearID, since)
+	if far.variable("cc_member_session_uuid") == nearID && c.isTrueOf(nearID, func(call *Call) (isMissed bool) {
+		if isListed {
+			stay, isMissed = call.stayOfMember(queue, member)
+			// An end heard of the stay the queue lists as answered was not its
+			// last: the switch resumes an abandoned wait under the same id.
+			if stay.StayID == member.QueueStayID {
+				stay.LeftAt = time.Time{}
+			}
+		} else {
+			stay = call.CurrentQueue()
+			isMissed = stay.Name == queue
+		}
+		return isMissed && stay.isWaitingAt(since)
 	}) {
-		c.handle(ctx, SwitchEvent{Kind: KindQueueBridgeStart, OccurredAt: since, JoinedAt: joinedAt, ChannelID: nearID,
-			MemberChannelID: nearID, AgentChannelID: farID, AgentName: far.variable("cc_agent"), Queue: queue})
+		// The caller is talking, so they wait in no stay. The waiting line may hold
+		// an earlier one, its end missed, which the bridge's own stay id would leave.
+		c.queueLeft(ctx, nearID, SwitchEvent{OccurredAt: since})
+		c.handle(ctx, SwitchEvent{Kind: KindQueueBridgeStart, OccurredAt: since, JoinedAt: stay.JoinedAt,
+			QueueStayID: stay.StayID, ChannelID: nearID, MemberChannelID: nearID, AgentChannelID: farID,
+			AgentName: far.variable("cc_agent"), Queue: queue})
 	}
 	if !c.lacksBridge(nearID, farID, since) || !c.lacksBridge(farID, nearID, since) {
 		return
@@ -222,6 +235,70 @@ func (c *Coordinator) replayBridge(ctx context.Context, near, far dumped) {
 	})); ok {
 		c.handle(ctx, ev)
 	}
+}
+
+// byCreation orders the two legs of a bridge: the far end is the one created
+// later.
+func byCreation(a, b dumped) (near, far dumped) {
+	if b.createdAt().Before(a.createdAt()) {
+		return b, a
+	}
+	return a, b
+}
+
+// missedQueueBridge names the queue that made the bridge of two legs, when the
+// call has been in a queue and does not have that bridge on a stay. The legs do
+// not say which stay it ended, and the last one the call knows may be an earlier
+// one (#1229): the queue's member listing says. It is read before handleMu is
+// taken, since the switch may take its time to answer. Empty when there is
+// nothing to ask.
+func (c *Coordinator) missedQueueBridge(a, b dumped) string {
+	near, far := byCreation(a, b)
+	nearID, queue := near.get("Unique-ID"), far.variable("cc_queue")
+	if far.variable("cc_member_session_uuid") != nearID {
+		return ""
+	}
+	// The queue announces a bridge just before the switch makes it. An
+	// announcement further off than this costs a listing and nothing else.
+	announced := near.bridgedAt().Add(-joinSlackSec * time.Second)
+	if !c.isTrueOf(nearID, func(call *Call) bool {
+		return len(call.QueueStays) > 0 && !slices.ContainsFunc(call.QueueStays, func(s QueueFacts) bool {
+			return s.Name == queue && !s.BridgedAt.Before(announced)
+		})
+	}) {
+		return ""
+	}
+	return queue
+}
+
+// queueMembers is a queue's member listing for replayBridge: nil for no queue
+// and for a listing that cannot be read.
+func (c *Coordinator) queueMembers(ctx context.Context, queue string) []QueueMember {
+	if queue == "" {
+		return nil
+	}
+	members, err := c.adapter.QueueMembers(queue)
+	if err != nil {
+		slog.WarnContext(ctx, "could not read which queue stay a bridge belongs to", "queue", queue, "error", err)
+		return nil
+	}
+	return members
+}
+
+// bridgedMember is the member a bridge of the caller's channel at since belongs
+// to: the answered one that joined last before it. An earlier stay of the same
+// caller can still be listed.
+func (c *Coordinator) bridgedMember(members []QueueMember, channelID string, since time.Time) (found QueueMember, ok bool) {
+	for _, m := range members {
+		if m.ChannelID != channelID || m.QueueStayID == "" || !m.IsAnswered() || m.JoinedAt.After(since) ||
+			c.InstanceID != "" && m.InstanceID != c.InstanceID {
+			continue
+		}
+		if !ok || m.JoinedAt.After(found.JoinedAt) {
+			found, ok = m, true
+		}
+	}
+	return found, ok
 }
 
 // isUp reports whether a leg is on a call and has not ended.
@@ -638,10 +715,15 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		c.replayCreate(ctx, d.event("CHANNEL_CREATE", d.createdAt(), extra))
 		replayAnswer(d)
 	}
+	members := map[string][]QueueMember{} // each queue is read once
 	for _, d := range slices.Concat(owned, adopted) {
 		if peer, ok := byID[d.peer()]; ok && d.isBridgedWith(peer) {
+			queue := c.missedQueueBridge(d, peer)
+			if _, isRead := members[queue]; !isRead {
+				members[queue] = c.queueMembers(ctx, queue)
+			}
 			c.handleMu.Lock()
-			c.replayBridge(ctx, d, peer)
+			c.replayBridge(ctx, d, peer, members[queue])
 			c.handleMu.Unlock()
 		}
 	}
@@ -793,6 +875,10 @@ func (c *Coordinator) checkBridge(ctx context.Context, channelID string) {
 	if err == nil && leg.peer() != "" {
 		peer, err = c.adapter.dumpHeaders(leg.peer())
 	}
+	var members []QueueMember
+	if err == nil && leg.isBridgedWith(peer) {
+		members = c.queueMembers(ctx, c.missedQueueBridge(leg, peer))
+	}
 
 	c.handleMu.Lock()
 	defer c.handleMu.Unlock()
@@ -812,7 +898,7 @@ func (c *Coordinator) checkBridge(ctx context.Context, channelID string) {
 			}
 		}
 	}
-	c.replayBridge(ctx, leg, peer)
+	c.replayBridge(ctx, leg, peer, members)
 }
 
 // awaitedLegs are the legs whose answer a bridge of the call waits for, each

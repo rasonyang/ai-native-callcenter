@@ -520,11 +520,20 @@ func (c *Coordinator) handle(ctx context.Context, ev SwitchEvent) {
 			c.AnnounceAudience(callID)
 		}
 	case KindQueueBridgeStart:
-		if hasAgent {
-			if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok {
-				_ = c.registry.Do(callID, func(call *Call) {
-					call.queueStayOf(ev).AgentID = &agentID
-				})
+		if callID, ok := c.registry.CallForChannel(ev.MemberChannelID); ok && (hasAgent || hasQueue) {
+			isOpened := false
+			_ = c.registry.Do(callID, func(call *Call) {
+				stay := call.queueStayOf(ev)
+				if hasAgent {
+					stay.AgentID = &agentID
+				}
+				// The bridge opened the stay: its join was missed.
+				if hasQueue && stay.QueueID == nil {
+					stay.QueueID, isOpened = &queue.ID, true
+				}
+			})
+			if isOpened {
+				c.AnnounceAudience(callID)
 			}
 		}
 	}

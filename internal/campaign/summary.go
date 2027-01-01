@@ -6,7 +6,7 @@ import "github.com/google/uuid"
 
 // CallbackStatus is where a callback stands in the agents' work queue. This
 // package never moves a callback (agents claim, complete and release them);
-// it counts the ones a campaign's HIGH leads filed, in the callbacks table's
+// it counts the ones a campaign's leads filed, in the callbacks table's
 // vocabulary.
 type CallbackStatus string
 
@@ -45,7 +45,7 @@ type OutcomeSummary struct {
 	ContactsByLeadIntent map[LeadIntent]int
 	OptOuts              OptOutCounts
 	// CallbacksByStatus counts the callbacks the campaign's calls filed (one
-	// per HIGH lead, when its call ended) by their status now.
+	// per lead the campaign called back when it became final) by their status now.
 	CallbacksByStatus map[CallbackStatus]int
 }
 

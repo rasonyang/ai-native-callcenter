@@ -24,6 +24,26 @@ export function CallbackNumber({ callback }: { callback: Callback }) {
   )
 }
 
+/**
+ * What the bot wrote down, under the lead a campaign call filed the callback
+ * for. A callback a caller asked for has no lead, and is the message alone.
+ */
+export function CallbackMessage({ callback }: { callback: Callback }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {callback.leadIntent && (
+        <span className="block text-xs text-muted-foreground">
+          {t('callbacks.leadIntent', { intent: t(`campaign.intents.${callback.leadIntent}`) })}
+        </span>
+      )}
+      <CellText maxWidth="max-w-md" wrap className="whitespace-pre-line">
+        {callback.message || '—'}
+      </CellText>
+    </>
+  )
+}
+
 /** The status choices of a callback list; the empty string is "all". */
 export const CALLBACK_FILTERS: Array<CallbackStatus | ''> = ['', 'OPEN', 'CLAIMED', 'DONE', 'DISMISSED']
 

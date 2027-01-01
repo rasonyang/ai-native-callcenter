@@ -42,7 +42,8 @@ Left out on purpose, each a candidate for a later issue:
 - AI disclosure. It belongs in the bot's script, not in the dialer.
 - Caller-id rotation. A campaign uses one DID; if rotation is ever needed, another service
   provides it and AICC integrates with it.
-- Configurable lead intents and callback rules. Fixed in phase 1 (§11), configurable later.
+- Configurable lead intents. The enum is fixed (§11); which of its leads file a callback is the
+  campaign's choice (`callback_lead_intents`, #1179).
 - Applying campaign rules (DNC, DID line limit) to calls agents dial by hand from their
   softphone: those happen in the dialplan, before AICC can refuse them (§6.6, §12).
 
@@ -95,6 +96,7 @@ Rules:
 | `did_id` | the outbound DID; it names the flow and the caller id. Must have a flow. |
 | `time_zone` | IANA name; the default for contacts that carry none (the window is evaluated per contact, §8.1) |
 | `calling_window` | jsonb: days of week and one or more `[start, end)` wall-clock ranges; must lie inside the outer calling hours (§8.1) |
+| `callback_lead_intents` | the final leads that file a callback: `HIGH`, `MEDIUM` or both, never empty; `{HIGH}` unless the campaign says otherwise (§11, #1179) |
 
 ### 3.2 `campaign_contacts`
 
@@ -1317,7 +1319,7 @@ mapping, preview, chunking and per-row report are the same for either.
 - **At runtime,** for a call carrying `X-AICC-Campaign-ID`:
   - the built-in tools offered are `record_lead` (§11) and `hangup`, plus the flow's own HTTP
     tools. `transfer_to_agent` is not offered, and neither is `take_message`: in a campaign,
-    callbacks come only from `HIGH` leads (§11), and `take_message` would file one for any call;
+    callbacks come only from leads (§11), and `take_message` would file one for any call;
   - a provider failure takes the no-fallback branch of `rescueCaller` whatever the DID's
     fallback queue says, and the attempt finishes `BOT_FAILED`.
   - a bot leg that is refused, unreachable or fails before media is hung up with no prompt, never
@@ -1342,10 +1344,12 @@ The model judges; code records.
 - **Side effects run once, when the call ends,** in the attempt's finish transaction (§5.4), from
   the final value:
   - `DO_NOT_CALL`: the number goes into `dnc_numbers` with `source = CONVERSATION`;
-  - `HIGH`: a `callbacks` row with `phone_number`, `call_id`,
-    `queue_id = follow_up_queue_id`, and the notes as `message`. On a call whose lead a text
-    model judges (§11.1) the callback waits for the verdict and is filed only if the lead is
-    still `HIGH`.
+  - a lead in the campaign's `callback_lead_intents` (`HIGH`, `MEDIUM` or both; `HIGH` unless
+    the campaign says otherwise, #1179): a `callbacks` row with `phone_number`, `call_id`,
+    `queue_id = follow_up_queue_id`, the notes as `message`, and the lead as `lead_intent`. On a
+    call whose lead a text model judges (§11.1) the callback waits for the verdict and is filed
+    only if the lead it leaves is one of them: on `HIGH` alone, an `UNDECIDED` call files
+    nothing; with `MEDIUM`, it does.
 
   A model changing its mind mid-call therefore leaves no duplicate or stale callback, and nothing
   needs undoing. A DNC that takes effect at the end of the call rather than during it changes
@@ -1374,8 +1378,12 @@ The model judges; code records.
   by `record_lead` or by a phase, leaves `lead_intent` NULL, which is not the same as `NONE`.
 - **Human follow-up** is the existing claim / complete / release flow plus click-to-dial. Phase 1
   builds nothing else for it.
-- **Fixed in phase 1:** the intent enum, and "only `HIGH` files a callback". Both become
-  configurable later. Intent is a contract enum, not built on dispositions, which are read-only
+- **Which leads file a callback is read when one would be filed** (#1179): when the CDR is
+  written, or when a judged call's verdict lands or its deadline passes. A call in flight or still
+  being judged when the setting changes follows the new value; a lead that was final before files
+  nothing, and a callback already filed stays. A CDR revised after the change follows the new
+  value too, which is accepted: revisions come around the end of the call.
+- **Fixed:** the intent enum. Intent is a contract enum, not built on dispositions, which are read-only
   today.
 - `record_lead` is not offered outside campaign calls.
 
@@ -1412,9 +1420,9 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
   nothing ever acts, the delivery goes out by itself at the bound and is correct as it stands.
   A fuller CDR while the judgement is owed keeps the hold. Every other call (one the rule does
   not cover, unanswered, handed to an agent, not a campaign's) is untouched and delivered at once, with no text-model request.
-- **The callback waits.** While the attempt is `PENDING`, `leadSideEffects` files no callback
-  for `HIGH`; the verdict files it when the lead it leaves is still `HIGH`, `NOT_JUDGED` at the
-  deadline included. `DO_NOT_CALL` goes on the list whatever the verdict. Retry and
+- **The callback waits.** While the attempt is `PENDING`, `leadSideEffects` files no callback;
+  the verdict files it when the lead it leaves is in the campaign's `callback_lead_intents`,
+  `NOT_JUDGED` at the deadline included. `DO_NOT_CALL` goes on the list whatever the verdict. Retry and
   redial are not recomputed: the call was answered (a redial after `MACHINE` is #664's).
 - **The job.** Woken by the attempt hook (`campaign.Finished.IsLeadJudgementOwed`), and by a scan
   of `PENDING` rows at start and every 5 s for crash safety. It waits 3 s for the transcript's
@@ -1506,7 +1514,7 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
   reason, effective lead; the contact's lead only while its `last_attempt_id` is still this
   attempt; the deferred callback; the payload rebuilt from the rows and the held delivery
   replaced through `ReplacePendingWebhookDelivery`, which releases it. **The sweep** turns a
-  `PENDING` row past its deadline into `NOT_JUDGED` (callback filed if `HIGH`) and leaves the held
+  `PENDING` row past its deadline into `NOT_JUDGED` (callback filed if the lead is one the campaign files for) and leaves the held
   delivery alone: it already carries that payload and releases itself at the bound. With no text
   model the service still sweeps, so a judgement an earlier run left owed is never stuck.
 - **When it is on.** `AICC_LEAD_JUDGE_ENABLED` (default true) and the text model configured with
@@ -1545,8 +1553,9 @@ the two offline runs posted on the issue; the owner's decisions of 2026-11-24 fi
     `internal/leadjudge/testdata/eval` has no-lead cases for each verdict in both languages
     (ids `*-nolead-*`, intent `NONE`).
   - **What the verdict does.** `campaign.LeadAfterVerdict`: for a declared `NONE` or `LOW`,
-    `CONFIRMED` makes the effective lead `MEDIUM` (never `HIGH`: that files a callback, which stays
-    the flow's decision); every other verdict, `NOT_JUDGED` included, leaves it as declared;
+    `CONFIRMED` makes the effective lead `MEDIUM` (never `HIGH`: that stays
+    the flow's decision; a campaign that files for `MEDIUM` files a callback for it, with an
+    empty message, as the call left no notes); every other verdict, `NOT_JUDGED` included, leaves it as declared;
     `DO_NOT_CALL` is never changed. `declared_lead_intent` keeps what the flow recorded, so a lead
     the judge created is told from one the flow recorded. As with every verdict, the attempt's
     outcome and redial state are not recomputed.
@@ -1663,12 +1672,13 @@ The shapes are `docs/openapi.json`'s; this is what they mean and why.
 
 - `POST/GET /campaigns`; `GET/PATCH/DELETE /campaigns/{campaignId}`. In `DRAFT` every field may
   change; in `RUNNING` / `PAUSED` only `maxConcurrent`, `callingWindow` and `retryPolicy`, affecting
-  later admissions and not calls in flight; anything else is `CAMPAIGN_FIELD_LOCKED`. `DELETE` only
+  later admissions and not calls in flight, and `callbackLeadIntents`, affecting every lead that
+  becomes final afterwards (§11); anything else is `CAMPAIGN_FIELD_LOCKED`. `DELETE` only
   in `DRAFT`.
 - `POST/GET /campaigns/{campaignId}/contacts`. A contact carries `lastCallId` and `lastAttemptId`, required and
   `null` until its first attempt finishes (§3.2).
 - `GET /callbacks?callId=` (#188): only the callbacks one call filed. A campaign call files at most
-  one, so a `HIGH` lead resolves to its callback with the contact's `lastCallId`, never by comparing
+  one, so a `HIGH` or `MEDIUM` lead resolves to its callback with the contact's `lastCallId`, never by comparing
   phone numbers: one number can hold callbacks from several calls and campaigns, and `numberRaw` and
   `phoneNumber` need not share a format.
 - `GET /campaigns/{campaignId}/outcome-summary` (`campaigns:read`, #476): what the calls came to,
@@ -1702,12 +1712,13 @@ The shapes are `docs/openapi.json`'s; this is what they mean and why.
   `BOT_FAILED` and `OVERFLOW` as the platform's own failure. It adds up totals; every other number is
   the server's. It reads the report again once a minute while it is open and does not follow
   `CAMPAIGN_UPDATED`, which a running campaign can send every second.
-- leads: filtered by intent, a `HIGH` lead linked to its callback (#188). The lead row links to the call page
+- leads: filtered by intent, a `HIGH` or `MEDIUM` lead linked to its callback, if its
+  call filed one, whatever the campaign's setting is now (#188, #1179). The lead row links to the call page
   (`/admin/cdr/$callId`, ADMIN and SUPERVISOR, `getCDR` on `history:read:queue`) by `lastCallId`, only
   when `lastOutcome` says the call rang (not `DNC_SKIPPED`, `INVALID_NUMBER`, `ORIGINATE_FAILED` or
   `UNKNOWN`), and shows the callback's status as text, resolved with `GET /callbacks?callId=`.
   - **No retry follows a lead.** A contact whose call recorded a lead is never dialled again
     (§7.2), but for the redial of a `MACHINE_ANSWERED` attempt with a `LOW` or `NONE` lead, so a
-    `HIGH` lead row's `lastCallId` always names the call that recorded the lead and filed its
-    callback. The link is still hidden when `lastOutcome` is
+    `HIGH` or `MEDIUM` lead row's `lastCallId` always names the call that recorded the lead and filed its
+    callback, if one was filed. The link is still hidden when `lastOutcome` is
     `UNKNOWN`, because the ledger may hold no CDR for that call.

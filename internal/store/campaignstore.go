@@ -124,6 +124,7 @@ func (c *CampaignStore) Create(ctx context.Context, in campaign.Campaign) (campa
 		CallingWindow: window, DefaultCountryCode: optionalText(in.DefaultCountryCode),
 		MaxConcurrent: int32(in.MaxConcurrent), RingTimeoutSec: int32(in.RingTimeoutSec),
 		RetryPolicy: policy, FollowUpQueueID: in.FollowUpQueueID,
+		CallbackLeadIntents: intentTexts(in.CallbackLeadIntents),
 	})
 	if err != nil {
 		return campaign.Campaign{}, mapCampaignWriteError(err)
@@ -253,6 +254,7 @@ func (c *CampaignStore) Update(ctx context.Context, id uuid.UUID,
 		CallingWindow: window, DefaultCountryCode: optionalText(next.DefaultCountryCode),
 		MaxConcurrent: int32(next.MaxConcurrent), RingTimeoutSec: int32(next.RingTimeoutSec),
 		RetryPolicy: policy, FollowUpQueueID: next.FollowUpQueueID,
+		CallbackLeadIntents: intentTexts(next.CallbackLeadIntents),
 	}); err != nil {
 		return campaign.Campaign{}, mapCampaignWriteError(err)
 	}
@@ -567,7 +569,7 @@ func campaignOfGet(r queries.GetCampaignRow) (campaign.Campaign, error) {
 		ID: r.ID, Name: r.Name, DidID: r.DidID, Status: r.Status, PauseReason: r.PauseReason,
 		TimeZone: r.TimeZone, CallingWindow: r.CallingWindow, DefaultCountryCode: r.DefaultCountryCode,
 		MaxConcurrent: r.MaxConcurrent, RingTimeoutSec: r.RingTimeoutSec, RetryPolicy: r.RetryPolicy,
-		FollowUpQueueID: r.FollowUpQueueID, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		FollowUpQueueID: r.FollowUpQueueID, CallbackLeadIntents: r.CallbackLeadIntents, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 		StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
 	}, r.DidNumber)
 }
@@ -580,6 +582,9 @@ func campaignOf(r queries.Campaign, didNumber string) (campaign.Campaign, error)
 		FollowUpQueueID: r.FollowUpQueueID,
 		CreatedAt:       r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
 		StartedAt: timeOrNil(r.StartedAt), FinishedAt: timeOrNil(r.FinishedAt),
+	}
+	for _, i := range r.CallbackLeadIntents {
+		out.CallbackLeadIntents = append(out.CallbackLeadIntents, campaign.LeadIntent(i))
 	}
 	if r.PauseReason != nil {
 		out.PauseReason = campaign.PauseReason(*r.PauseReason)
@@ -620,6 +625,16 @@ func contactOf(r queries.CampaignContact) (campaign.Contact, error) {
 		return campaign.Contact{}, fmt.Errorf("contact %s: slots: %w", r.ID, err)
 	}
 	return out, nil
+}
+
+// intentTexts is the callback_lead_intents column of a campaign: NULL for nil,
+// which a create stores as the default.
+func intentTexts(intents []campaign.LeadIntent) []string {
+	var out []string
+	for _, i := range intents {
+		out = append(out, string(i))
+	}
+	return out
 }
 
 func optionalText(s string) *string {

@@ -107,26 +107,28 @@ type Callback struct {
 	LastAttemptAt     pgtype.Timestamptz `json:"lastAttemptAt"`
 	LastAttemptStatus *string            `json:"lastAttemptStatus"`
 	CallerName        *string            `json:"callerName"`
+	LeadIntent        *string            `json:"leadIntent"`
 }
 
 type Campaign struct {
-	ID                 uuid.UUID          `json:"id"`
-	Name               string             `json:"name"`
-	DidID              uuid.UUID          `json:"didId"`
-	Status             string             `json:"status"`
-	PauseReason        *string            `json:"pauseReason"`
-	TimeZone           string             `json:"timeZone"`
-	CallingWindow      []byte             `json:"callingWindow"`
-	DefaultCountryCode *string            `json:"defaultCountryCode"`
-	MaxConcurrent      int32              `json:"maxConcurrent"`
-	RingTimeoutSec     int32              `json:"ringTimeoutSec"`
-	RetryPolicy        []byte             `json:"retryPolicy"`
-	FollowUpQueueID    *uuid.UUID         `json:"followUpQueueId"`
-	CreatedAt          pgtype.Timestamptz `json:"createdAt"`
-	UpdatedAt          pgtype.Timestamptz `json:"updatedAt"`
-	StartedAt          pgtype.Timestamptz `json:"startedAt"`
-	FinishedAt         pgtype.Timestamptz `json:"finishedAt"`
-	OwnerInstanceID    *string            `json:"ownerInstanceId"`
+	ID                  uuid.UUID          `json:"id"`
+	Name                string             `json:"name"`
+	DidID               uuid.UUID          `json:"didId"`
+	Status              string             `json:"status"`
+	PauseReason         *string            `json:"pauseReason"`
+	TimeZone            string             `json:"timeZone"`
+	CallingWindow       []byte             `json:"callingWindow"`
+	DefaultCountryCode  *string            `json:"defaultCountryCode"`
+	MaxConcurrent       int32              `json:"maxConcurrent"`
+	RingTimeoutSec      int32              `json:"ringTimeoutSec"`
+	RetryPolicy         []byte             `json:"retryPolicy"`
+	FollowUpQueueID     *uuid.UUID         `json:"followUpQueueId"`
+	CreatedAt           pgtype.Timestamptz `json:"createdAt"`
+	UpdatedAt           pgtype.Timestamptz `json:"updatedAt"`
+	StartedAt           pgtype.Timestamptz `json:"startedAt"`
+	FinishedAt          pgtype.Timestamptz `json:"finishedAt"`
+	OwnerInstanceID     *string            `json:"ownerInstanceId"`
+	CallbackLeadIntents []string           `json:"callbackLeadIntents"`
 }
 
 type CampaignAttempt struct {

@@ -304,6 +304,24 @@ func (e CampaignCallEndedBy) Valid() bool {
 	}
 }
 
+// Defines values for CampaignCallbackLeadIntent.
+const (
+	CampaignCallbackLeadIntentHIGH   CampaignCallbackLeadIntent = "HIGH"
+	CampaignCallbackLeadIntentMEDIUM CampaignCallbackLeadIntent = "MEDIUM"
+)
+
+// Valid indicates whether the value is a known member of the CampaignCallbackLeadIntent enum.
+func (e CampaignCallbackLeadIntent) Valid() bool {
+	switch e {
+	case CampaignCallbackLeadIntentHIGH:
+		return true
+	case CampaignCallbackLeadIntentMEDIUM:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CampaignContactStatus.
 const (
 	CampaignContactStatusACTIVE        CampaignContactStatus = "ACTIVE"
@@ -1975,11 +1993,14 @@ type Callback struct {
 	LastAttemptCallID *openapi_types.UUID `json:"lastAttemptCallId,omitempty"`
 
 	// LastAttemptStatus How that call went, absent while it is still up.
-	LastAttemptStatus *CDRStatus          `json:"lastAttemptStatus,omitempty"`
-	Message           string              `json:"message"`
-	PhoneNumber       string              `json:"phoneNumber"`
-	QueueID           *openapi_types.UUID `json:"queueId,omitempty"`
-	Status            CallbackStatus      `json:"status"`
+	LastAttemptStatus *CDRStatus `json:"lastAttemptStatus,omitempty"`
+
+	// LeadIntent The lead of the campaign call that filed this callback, as it was when the callback was filed; it does not change afterwards. Absent on a callback the bot took from a caller.
+	LeadIntent  *CampaignCallbackLeadIntent `json:"leadIntent,omitempty"`
+	Message     string                      `json:"message"`
+	PhoneNumber string                      `json:"phoneNumber"`
+	QueueID     *openapi_types.UUID         `json:"queueId,omitempty"`
+	Status      CallbackStatus              `json:"status"`
 }
 
 // CallbackList defines model for CallbackList.
@@ -1997,6 +2018,9 @@ type CallbackStatus string
 type Campaign struct {
 	// Activity What a RUNNING campaign is doing right now, computed by the dialer and never stored. DIALING: calls are in flight. WAITING_WINDOW: every pending contact is outside its calling window (the campaign stays RUNNING; the window reopens by itself). WAITING_RETRY: no pending contact is due yet. WAITING_FREQUENCY: nothing is in flight and the earliest pending contact is held by the cross-campaign frequency window: another campaign reached its number lately, so this one waits until that touch plus AICC_CAMPAIGN_FREQUENCY_WINDOW, moved to the next opening of the contact's calling window when it falls outside one (nextDialAt), also when the contact's own retry time comes earlier. No attempt is made for those contacts while they are held. Adding the number to the list of test numbers lifts the hold. When a closed calling window opens later than the hold ends, the activity is WAITING_WINDOW; when both end at the same time, WAITING_FREQUENCY. WAITING_DAILY_CAP: nothing is in flight and the earliest pending contact is held by the daily dial cap: its number has been dialled the deployment's maximum of times (AICC_OUTBOUND_MAX_DIALS_PER_NUMBER_PER_DAY) in the contact's local day, counting every campaign and ad-hoc calls, so this one waits for the start of the contact's calling window on the next local day (nextDialAt), also when the contact's own retry time comes earlier. No attempt is made for those contacts while they are held, and no attempt or system-retry budget is spent on them. Adding the number to the list of test numbers lifts the hold. The hold that ends latest names the activity: when a closed calling window or the frequency window ends later than the cap's hold, the activity is WAITING_WINDOW or WAITING_FREQUENCY; when the cap ends at the same time as either, WAITING_DAILY_CAP. When the frequency window and the cap both hold a contact, nextDialAt is the end of the one the activity names. AT_CAPACITY: due contacts are held back by a limit (the campaign's maxConcurrent, the deployment's ringing cap, or bot capacity).
 	Activity *CampaignActivity `json:"activity,omitempty"`
+
+	// CallbackLeadIntents The leads that file a callback, HIGH before MEDIUM. When a call's CDR is written, or on a judged call when the verdict is reached or its deadline passes (CampaignLeadVerdict), the call files one callback if its lead is then one of these. The value read is the campaign's at that moment: a change files nothing for calls whose lead was already final, and takes back no callback.
+	CallbackLeadIntents []CampaignCallbackLeadIntent `json:"callbackLeadIntents"`
 
 	// CallingWindow When a contact may be dialled, in that contact's own time zone (its timeZone, else the campaign's). It binds in addition to the deployment's outer calling hours (AICC_OUTBOUND_HOURS, default 08:00-21:00), and every range must lie wholly inside them: otherwise CAMPAIGN_WINDOW_OUTSIDE_LIMIT, on create and on every change. Ranges of one window may not overlap. A closed window does not pause the campaign.
 	CallingWindow CampaignCallingWindow `json:"callingWindow"`
@@ -2020,7 +2044,7 @@ type Campaign struct {
 	// FlowFields Read-only. The business-data names the campaign's flow reads (userData.<name>): the vocabulary a contact's imported columns may map to. Sorted, without duplicates. Present on a single campaign (getCampaign and the responses of createCampaign, updateCampaign and every transition); absent from listCampaigns pages, and absent when the flow could not be read. An empty array means the DID has no published flow or the flow reads no userData.
 	FlowFields *[]string `json:"flowFields,omitempty"`
 
-	// FollowUpQueueID The queue a HIGH lead's callback is filed under. Absent when none is set.
+	// FollowUpQueueID The queue the callbacks of this campaign's leads (callbackLeadIntents) are filed under. Absent when none is set.
 	FollowUpQueueID *openapi_types.UUID `json:"followUpQueueId,omitempty"`
 	ID              openapi_types.UUID  `json:"id"`
 
@@ -2144,6 +2168,9 @@ type CampaignBackoffWrite struct {
 // CampaignCallEndedBy Which side ended the customer's leg of a campaign call: the CDR's tech.endedBy. PEER is its far end, the callee or the carrier in between, which cannot be told apart: on an unanswered call it is as a rule the carrier. PLATFORM is this platform, as when the bot says goodbye and hangs up or a ring timeout cancels the call.
 type CampaignCallEndedBy string
 
+// CampaignCallbackLeadIntent A lead that can file a callback (CampaignLeadIntent). LOW, NONE and DO_NOT_CALL never do.
+type CampaignCallbackLeadIntent string
+
 // CampaignCallbackStatusCount How many of the callbacks a campaign's calls filed are in one status.
 type CampaignCallbackStatusCount struct {
 	Count  int            `json:"count"`
@@ -2170,7 +2197,7 @@ type CampaignContact struct {
 	// LastAttemptID The id of the attempt lastCallId belongs to, or null before the first attempt has finished.
 	LastAttemptID *openapi_types.UUID `json:"lastAttemptId"`
 
-	// LastCallID The call of this contact's latest finished attempt, or null before its first attempt has finished. It changes with every attempt, so after a retry it names the retry's call. A call that recorded a lead ends its contact, whatever the call's outcome, so when leadIntent is set it is this call's. Not every attempt is a call that took place: after a DNC_SKIPPED, INVALID_NUMBER, ORIGINATE_FAILED or UNKNOWN attempt the ledger may hold no CDR for it. A HIGH lead's callback is found with listCallbacks?callId=.
+	// LastCallID The call of this contact's latest finished attempt, or null before its first attempt has finished. It changes with every attempt, so after a retry it names the retry's call. A call that recorded a lead ends its contact, whatever the call's outcome, so when leadIntent is set it is this call's. Not every attempt is a call that took place: after a DNC_SKIPPED, INVALID_NUMBER, ORIGINATE_FAILED or UNKNOWN attempt the ledger may hold no CDR for it. The callback a HIGH or MEDIUM lead filed, if the campaign's callbackLeadIntents listed the lead, is found with listCallbacks?callId=.
 	LastCallID *openapi_types.UUID `json:"lastCallId"`
 
 	// LastOutcome How an attempt ended. A contact's lastOutcome is the latest attempt's. INVALID_NUMBER is a number refused, from one of four sources: the carrier's SIP 404 (hangupCause UNALLOCATED_NUMBER: the number does not exist, or the carrier cannot route it as dialled, for example a wrong dial form or prefix), SIP 484 (INVALID_NUMBER_FORMAT) or SIP 410 (NUMBER_CHANGED), or the platform refusing a number that is not dialable before any call is placed (hangupCause INVALID_NUMBER, no sipStatus, no call record). A call the switch reports as CALL_REJECTED is told apart by its final SIP status (sipStatus on the attempt): REJECTED is the callee declining, a 603 Decline or a refusal with no status, and spends maxAttempts; LINE_REJECTED is the line refusing the call before it reached a phone, any other status (402 Payment Required, 403 Forbidden, 608 Rejected, or a 401 or 407 that carried no challenge), or the line not accepting the trunk's credentials (hangupCause LINE_AUTH_FAILED, no sipStatus), a system failure that spends maxSystemRetries on transientBackoff like TRANSIENT, does not hold the number from other campaigns, is no dial of the number for the daily dial cap (it never reached a phone), and counts towards pausing the campaign as TRUNK_FAILURE. MACHINE_ANSWERED is an answered call the platform marked as answered by a machine: on a call it placed, the callee's words were a voicemail prompt's, a call assistant's or a carrier announcement's, or, on a Chinese call, the callee said none of those words but spoke as a phone's call assistant that plays the customer does, a call the platform ends through the flow's closing target when the flow has one (the CDR's userData.botMachineKind names the kind). It is an answered call in every count (it spends maxAttempts, holds the number from other campaigns and is a dial of the number for the daily dial cap), shown apart from ANSWERED so a machine can be told from a customer who said no; it is dialled again only when the campaign's retryPolicy lists it in retryOutcomes, which the default does not, and otherwise ends the contact DONE. Such a call was answered at the carrier and billed, and a redial is billed again; how often a person is marked as a machine by mistake has not been measured, so listing it can mean a second call to a person who already answered. An answered call the platform did not mark keeps the outcome it had before, and a marked call whose attempt recorded a HIGH or MEDIUM lead is ANSWERED: a customer who showed interest is never dialled again. A call recognised as a call assistant that plays the customer keeps no such lead (one recorded before is set to NONE when the call is recognised), so it is MACHINE_ANSWERED, and a campaign that lists MACHINE_ANSWERED dials that number again, where the same assistant will most likely answer. A marked call the bot side failed on stays BOT_FAILED.
@@ -2347,7 +2374,7 @@ type CampaignOutcomeSummary struct {
 	// AttemptsByOutcome Finished attempts by outcome. Each count is the total of listCampaignAttempts with that outcome. An attempt still ringing or talking has no outcome yet and is in none.
 	AttemptsByOutcome []CampaignOutcomeCount `json:"attemptsByOutcome"`
 
-	// CallbacksByStatus The callbacks the campaign's calls filed, by their status now; together, every callback filed. In a campaign only a HIGH lead files one, when its call ends, on the follow-up queue. Each is the callback listCallbacks returns for the callId of one of the campaign's attempts, which for a HIGH lead is the contact's lastCallId.
+	// CallbacksByStatus The callbacks the campaign's calls filed, by their status now; together, every callback filed. In a campaign only a lead its callbackLeadIntents listed when the lead became final files one, on the follow-up queue. Each is the callback listCallbacks returns for the callId of one of the campaign's attempts, which for a lead is the contact's lastCallId.
 	CallbacksByStatus []CampaignCallbackStatusCount `json:"callbacksByStatus"`
 	CampaignID        openapi_types.UUID            `json:"campaignId"`
 
@@ -2361,8 +2388,11 @@ type CampaignOutcomeSummary struct {
 	OptOuts CampaignOptOutCounts `json:"optOuts"`
 }
 
-// CampaignPatch A change to a campaign. Fields present replace the stored ones; fields absent are left alone; null clears defaultCountryCode and followUpQueueId (the only two that can be unset). callingWindow and retryPolicy replace the stored object as a whole. In DRAFT every field may change; in RUNNING and PAUSED only maxConcurrent, callingWindow and retryPolicy, and they affect later admissions, not calls in flight; in a terminal status none. A field sent with the value it already has is not a change.
+// CampaignPatch A change to a campaign. Fields present replace the stored ones; fields absent are left alone; null clears defaultCountryCode and followUpQueueId (the only two that can be unset). callingWindow, retryPolicy and callbackLeadIntents replace the stored value as a whole. In DRAFT every field may change; in RUNNING and PAUSED only maxConcurrent, callingWindow and retryPolicy, which affect later admissions and not calls in flight, and callbackLeadIntents, which also decides for the calls in flight and the calls still being judged; in a terminal status none. A field sent with the value it already has is not a change.
 type CampaignPatch struct {
+	// CallbackLeadIntents The leads that file a callback, replacing the stored list as a whole (Campaign.callbackLeadIntents). The order does not matter.
+	CallbackLeadIntents *[]CampaignCallbackLeadIntent `json:"callbackLeadIntents,omitempty"`
+
 	// CallingWindow When a contact may be dialled, in that contact's own time zone (its timeZone, else the campaign's). It binds in addition to the deployment's outer calling hours (AICC_OUTBOUND_HOURS, default 08:00-21:00), and every range must lie wholly inside them: otherwise CAMPAIGN_WINDOW_OUTSIDE_LIMIT, on create and on every change. Ranges of one window may not overlap. A closed window does not pause the campaign.
 	CallingWindow      *CampaignCallingWindow `json:"callingWindow,omitempty"`
 	DefaultCountryCode *string                `json:"defaultCountryCode,omitempty"`
@@ -2537,6 +2567,9 @@ type CampaignTimeRange struct {
 
 // CampaignWrite A campaign to create. It starts as a DRAFT.
 type CampaignWrite struct {
+	// CallbackLeadIntents The leads that file a callback (Campaign.callbackLeadIntents). Omitted: HIGH alone. An empty list, a value listed twice and null are refused; the order does not matter.
+	CallbackLeadIntents *[]CampaignCallbackLeadIntent `json:"callbackLeadIntents,omitempty"`
+
 	// CallingWindow When a contact may be dialled, in that contact's own time zone (its timeZone, else the campaign's). It binds in addition to the deployment's outer calling hours (AICC_OUTBOUND_HOURS, default 08:00-21:00), and every range must lie wholly inside them: otherwise CAMPAIGN_WINDOW_OUTSIDE_LIMIT, on create and on every change. Ranges of one window may not overlap. A closed window does not pause the campaign.
 	CallingWindow CampaignCallingWindow `json:"callingWindow"`
 
@@ -4170,7 +4203,7 @@ type ListCallbacksParams struct {
 	// Status Omitted or empty returns every status.
 	Status *CallbackStatus `form:"status,omitempty" json:"status,omitempty"`
 
-	// CallID Only the callbacks filed by this call; omitted lists every call's. A campaign call files at most one (its HIGH lead's), so a contact's lastCallId resolves to that callback or to an empty list.
+	// CallID Only the callbacks filed by this call; omitted lists every call's. A campaign call files at most one (its lead's, when the campaign's callbackLeadIntents lists it), so a contact's lastCallId resolves to that callback or to an empty list.
 	CallID *openapi_types.UUID `form:"callId,omitempty" json:"callId,omitempty"`
 
 	// Limit At most 200 rows; a larger value is refused with 400. Absent or 0 gives the default page of 50.

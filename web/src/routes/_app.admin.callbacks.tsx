@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { CALLBACK_FILTERS, CALLBACK_PAGE_SIZE, CallbackNumber, LastAttempt, StatusPill } from '@/components/callback-parts'
+import { CALLBACK_FILTERS, CALLBACK_PAGE_SIZE, CallbackMessage, CallbackNumber, LastAttempt, StatusPill } from '@/components/callback-parts'
 import { PageHeader } from '@/components/page-header'
 import { Pager } from '@/components/pager'
 import { Select } from '@/components/record-dialog'
@@ -83,9 +83,7 @@ function TeamCallbacks() {
                 <CallbackNumber callback={row} />
               </Td>
               <Td>
-                <CellText maxWidth="max-w-md" wrap className="whitespace-pre-line">
-                  {row.message || '—'}
-                </CellText>
+                <CallbackMessage callback={row} />
               </Td>
               <Td>
                 <StatusPill status={row.status} />

@@ -141,15 +141,19 @@ describe('the leads export', () => {
     expect(fetchPage.mock.calls.map(([page]) => page.offset)).toEqual([0, 1000])
   })
 
-  it('looks a callback up by call id for a HIGH lead only, and writes its status', async () => {
+  it('looks a callback up by call id for a HIGH or MEDIUM lead only, and writes its status', async () => {
     const rows = [
       lead(5, { leadIntent: 'HIGH' }),
       lead(6, { leadIntent: 'MEDIUM' }),
       lead(10, { leadIntent: 'HIGH', lastCallId: null }),
       lead(15, { leadIntent: 'HIGH' }),
+      lead(16, { leadIntent: 'MEDIUM' }),
+      lead(17, { leadIntent: 'LOW' }),
+      lead(18, { leadIntent: 'NONE' }),
+      lead(19, { leadIntent: 'DO_NOT_CALL' }),
     ]
     const { fetchPage } = server(rows)
-    const byCall: Record<string, CallbackStatus> = { [id('ca', 5)]: 'CLAIMED' }
+    const byCall: Record<string, CallbackStatus> = { [id('ca', 5)]: 'CLAIMED', [id('ca', 6)]: 'DONE' }
     const asked: string[] = []
     const text = await run({
       fetchPage,
@@ -158,9 +162,9 @@ describe('the leads export', () => {
         return byCall[callId]
       },
     }).promise
-    expect(asked.toSorted()).toEqual([id('ca', 5), id('ca', 15)].toSorted())
+    expect(asked.toSorted()).toEqual([id('ca', 5), id('ca', 6), id('ca', 15), id('ca', 16)].toSorted())
     const status = bodyRows(text).map((cells) => cells[LEAD_COLUMNS.indexOf('callbackStatus')])
-    expect(status).toEqual(['CLAIMED', '', '', ''])
+    expect(status).toEqual(['CLAIMED', 'DONE', '', '', '', '', '', ''])
   })
 
   it('keeps no more callback lookups in flight than its limit', async () => {

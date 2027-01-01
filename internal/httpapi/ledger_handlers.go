@@ -443,6 +443,10 @@ func callbackOf(c store.Callback) api.Callback {
 		status := api.CDRStatus(c.LastAttemptStatus)
 		out.LastAttemptStatus = &status
 	}
+	if c.LeadIntent != "" {
+		intent := api.CampaignCallbackLeadIntent(c.LeadIntent)
+		out.LeadIntent = &intent
+	}
 	return out
 }
 

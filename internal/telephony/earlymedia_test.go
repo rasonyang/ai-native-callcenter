@@ -52,9 +52,13 @@ type placedCall struct {
 	waits                              *heldWaits
 	// whileAdopting happens once the last channel of the next adopt has been read.
 	whileAdopting func()
+	// members answers a queue's member listing, which is empty without it.
+	members func(queue string) (string, error)
 }
 
 const outsideNumber = "13900139000"
+
+const listMembers = "callcenter_config queue list members "
 
 func newPlacedCall(t *testing.T, isHandDialed bool) *placedCall {
 	t.Helper()
@@ -258,6 +262,9 @@ func (k *placedCall) adopt(sec int, ids ...string) {
 	k.cmd.replyFor = func(cmd string) (string, error) {
 		if cmd == "show channels as json" {
 			return fmt.Sprintf(`{"row_count":%d,"rows":[%s]}`, len(rows), strings.Join(rows, ",")), nil
+		}
+		if queue, ok := strings.CutPrefix(cmd, listMembers); ok && k.members != nil {
+			return k.members(queue)
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(cmd, "uuid_dump "), " json")
 		if k.whileAdopting != nil && id == ids[len(ids)-1] {
