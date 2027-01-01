@@ -407,6 +407,22 @@ func TestAnAcknowledgementFollowedByMoreSpeechIsNotTheEnd(t *testing.T) {
 	c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
 }
 
+// The transcript of an acknowledgement can come after the request made behind it
+// has been recorded: the answer to the request is heard all the same.
+func TestALateAcknowledgementDoesNotCutOffTheAnswerToTheRequest(t *testing.T) {
+	c := cutTail(t, 125, 25)
+	c.speechStopped("u2")
+	c.speechStarted("u3")
+	c.says("u3", "Don't call me again.")
+	c.started()
+	c.call("fc_2", "classify", `{"value":"stop"}`)
+	c.ended()
+	c.slowResult(t, 2)
+	c.final("u2", "mm-hm")
+	c.answersTheRequest(t)
+	c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
+}
+
 // Speech after the first response has ended finds the call over.
 func TestSpeechAfterTheResponseHasEndedFindsTheCallOver(t *testing.T) {
 	c := cutTail(t, 125, 25)
@@ -612,6 +628,43 @@ func TestTheLastOfTheLineEndsOtherCallsAtOnce(t *testing.T) {
 		if r.logs.count(atOnce) != 1 {
 			t.Errorf("it did not end at once:\n%s", r.logs.String())
 		}
+	})
+	// The line is the last thing a call sealed after it says or asks for (#743),
+	// so no response would end a wait.
+	sealed := func(t *testing.T, profile provider.Profile, frameBytes int) *tailCall {
+		r := newShapeRig(t, leadRigOptions{profile: profile})
+		c := &tailCall{leadRig: r, frameBytes: frameBytes}
+		c.setCap(time.Minute)
+		r.assistantUpToItsLastTurn()
+		r.lastAssistantFinal()
+		waitLong(t, "the closing line to be asked for", func() bool { return len(r.model.spokenLines()) == 1 })
+		waitLong(t, "the ending to be locked", r.actions.isEndingDecided)
+		r.leg.manual()
+		r.send(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: true})
+		c.audio(125)
+		c.saysWords("再见。")
+		r.ended()
+		waitLong(t, "the line to finish generating", r.actions.isLineSpokenForTest)
+		r.leg.play(100)
+		return c
+	}
+	endsUnheard := func(t *testing.T, c *tailCall) {
+		t.Helper()
+		waitLong(t, "the call to end", c.isFinished)
+		if c.logs.count(heardOutLog) != 0 {
+			t.Errorf("the callee of a sealed call was heard out:\n%s", c.logs.String())
+		}
+	}
+	t.Run("a sealed call on an engine that cuts by itself", func(t *testing.T) {
+		c := sealed(t, provider.Profile{}, qwenFrameBytes)
+		c.speechStarted("a6")
+		endsUnheard(t, c)
+	})
+	t.Run("a sealed call on an engine whose client holds speech", func(t *testing.T) {
+		c := sealed(t, provider.OpenAIProfile(), media.FrameSamples)
+		c.holdsSpeech(t, "a6")
+		c.leg.play(25)
+		endsUnheard(t, c)
 	})
 	t.Run("an armed transfer", func(t *testing.T) {
 		h := newClaimsHarness(t)

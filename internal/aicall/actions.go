@@ -1239,7 +1239,9 @@ func (a *callActions) disarm() {
 // On an engine whose client holds speech (openai, backchannel_hold.go) the line
 // plays on under a customer who speaks over its last words, and this is where
 // their wait begins (hearOutLocked, #1245): their words are still held, or have
-// become known as the last frame left the queue, with nothing left to cut.
+// become known as the last frame left the queue, with nothing left to cut. Not
+// on a call sealed after its line (#743), which asks for no turn to answer them:
+// it ends here, as it does when the line is cut (onBargeIn).
 func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
 	canHearOut := a.canHearOut()
 	a.mu.Lock()
@@ -1251,7 +1253,7 @@ func (a *callActions) onPlaybackDone(turn int, hasAudio bool) {
 		a.mu.Unlock()
 		return
 	}
-	if canHearOut && a.session.isHolding() && a.session.hasWordsAfter(a.answeredThrough) {
+	if canHearOut && !a.session.isLineStarted() && a.session.isHolding() && a.session.hasWordsAfter(a.answeredThrough) {
 		a.hearOutLocked(turn)
 		a.mu.Unlock()
 		a.log.Info("the closing line played out while the customer was speaking; hearing them out before the call ends",
@@ -1651,10 +1653,11 @@ func (a *callActions) onBargeIn(cut Event) {
 // is the model's reply to the acknowledgement, which on qwen was as bad as a
 // made-up "[系统提示] 本轮通话已结束" read out to the caller. A first cut of a
 // line still being generated leaves the line owed and changes nothing here
-// (#493). Nor does an acknowledgement end the call when a customer who is being
-// heard out (hearOutLocked) has begun to speak again. Called on the session's
-// goroutine, which an ending must not hold, so it runs on its own, as it does
-// from the cap's timer.
+// (#493). Nor does an acknowledgement end the call of a customer who spoke over
+// the last of the line (hearOutLocked) and has said more since: what they said
+// then is still to be answered, or is the do-not-call request whose answer they
+// are about to hear. Called on the session's goroutine, which an ending must not
+// hold, so it runs on its own, as it does from the cap's timer.
 func (a *callActions) onCutAcknowledged(cut Event) {
 	isSpeakingAgain := cut.ackTurn != nil && a.session.hasWordsAfter(cut.ackTurn.seq)
 	a.mu.Lock()
@@ -1670,7 +1673,7 @@ func (a *callActions) onCutAcknowledged(cut Event) {
 		a.isLineOwed = false
 		a.isLineSaidByRule = true
 	}
-	if !a.isLineSaidByRule || (a.isHearingOutLocked() && isSpeakingAgain) {
+	if !a.isLineSaidByRule || (a.isTailCut && isSpeakingAgain) {
 		a.mu.Unlock()
 		return
 	}
