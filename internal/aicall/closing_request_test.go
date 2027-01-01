@@ -55,13 +55,21 @@ func closingRequestRig(t *testing.T) (*leadRig, *cutRig) {
 	r.started()
 	r.call("fc_1", "classify", `{"value":"decline"}`)
 	r.ended()
-	if out := r.result(t, 1); !strings.Contains(out, cutLine) {
+	if out := r.slowResult(t, 1); !strings.Contains(out, cutLine) {
 		t.Fatalf("tool result = %s, want the closing line in it", out)
 	}
 	cut := &cutRig{logs: r.logs, toolPath: &toolPath{session: r.session, leg: r.leg, model: r.model,
 		actions: r.actions, engine: r.runtime.Engine(), done: r.done}}
 	cut.await(t, "the ending to be armed", r.actions.isArmed)
 	return r, cut
+}
+
+// slowResult is result with the bound of waitLong: the answer can take seconds
+// on a busy machine.
+func (r *leadRig) slowResult(t *testing.T, n int) string {
+	t.Helper()
+	waitLong(t, "the tool call to be answered", func() bool { return len(r.model.recordedToolResults()) >= n })
+	return r.result(t, n)
 }
 
 // asksNotToBeCalled is the caller's second sentence, answered by a response
@@ -73,7 +81,7 @@ func (r *leadRig) asksNotToBeCalled(t *testing.T, tool, args string) {
 	r.started()
 	r.call("fc_2", tool, args)
 	r.ended()
-	if out := r.result(t, 2); out != `{"ok":"1"}` {
+	if out := r.slowResult(t, 2); out != `{"ok":"1"}` {
 		t.Errorf("tool result = %s, want ok and nothing to say", out)
 	}
 }
@@ -84,6 +92,14 @@ func (r *leadRig) asksNotToBeCalled(t *testing.T, tool, args string) {
 // tool's answer.
 func (r *leadRig) assertEndedOnTheLine(t *testing.T, leads ...string) {
 	t.Helper()
+	waitLong(t, "the call to end", func() bool {
+		select {
+		case <-r.done:
+			return true
+		default:
+			return false
+		}
+	})
 	cdr := r.awaitEnd(t)
 	if ops := r.sw.recorded(); cdr.HangupCause != "NORMAL_CLEARING" || !cdr.IsContained ||
 		!slices.Contains(ops, "set chan-9 aicc_bot_finished=FLOW_END") {
@@ -135,8 +151,8 @@ func TestADoNotCallRequestOverTheClosingLineIsRecorded(t *testing.T) {
 	for name, route := range closingRequestRoutes {
 		t.Run(name, func(t *testing.T) {
 			r, cut := closingRequestRig(t)
-			cut.lineTurn(t, lineFrames, lineFrames, cutLine)
-			r.leg.holdFrames(lineFrames / 2)
+			cut.lineTurn(t, shortLineFrames, shortLineFrames, cutLine)
+			r.leg.holdFrames(shortLineFrames * 2 / 3) // 2 s
 			r.speechStarted("u2")
 			cut.await(t, "the interruption to be counted", func() bool { return cut.interruptions() == 1 })
 			r.leg.holdFrames(0)
@@ -151,7 +167,7 @@ func TestADoNotCallRequestOverTheClosingLineIsRecorded(t *testing.T) {
 // is left to report the request.
 func TestADoNotCallRequestInTheTailOfTheClosingLineEndsTheCall(t *testing.T) {
 	r, cut := closingRequestRig(t)
-	cut.lineTurn(t, lineFrames, lineFrames, cutLine)
+	cut.lineTurn(t, shortLineFrames, shortLineFrames, cutLine)
 	r.leg.holdFrames(int((closingTailAck - 500*time.Millisecond) / (20 * time.Millisecond)))
 	r.speechStarted("u2")
 	r.assertEndedOnTheLine(t, "NONE")
