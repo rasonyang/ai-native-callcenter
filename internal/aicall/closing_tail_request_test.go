@@ -63,6 +63,11 @@ func closingTailOn(t *testing.T, opts leadRigOptions, line, left int) *tailCall 
 	}
 	r, cut := closedRig(t, opts, "I don't need it.", "decline", cutLine)
 	c := &tailCall{leadRig: r, cut: cut, frameBytes: qwenFrameBytes}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the call's log:\n%s", c.logs.String())
+		}
+	})
 	if opts.profile.Name == provider.OpenAIProfile().Name {
 		c.frameBytes = media.FrameSamples // it speaks the leg's own G.711
 	}
@@ -133,6 +138,14 @@ func (c *tailCall) setCap(d time.Duration) {
 func (c *tailCall) assertEnded(t *testing.T, frames int, leads ...string) {
 	t.Helper()
 	waitLong(t, "the call to end", c.isFinished)
+	waitLong(t, "drive to return", func() bool {
+		select {
+		case <-c.done:
+			return true
+		default:
+			return false
+		}
+	})
 	cdr := c.awaitEnd(t)
 	if ops := c.sw.recorded(); cdr.HangupCause != "NORMAL_CLEARING" || !cdr.IsContained ||
 		!slices.Contains(ops, "set chan-9 aicc_bot_finished=FLOW_END") {
