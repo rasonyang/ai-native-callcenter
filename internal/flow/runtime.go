@@ -41,7 +41,8 @@ type Runtime struct {
 	// entered by a tool call with a context of its own (silence, the guards,
 	// the time limit).
 	leadCtx context.Context
-	// lastLead is the intent of the last lead this call recorded, and
+	// lastLead is the intent of the last lead this call recorded, or of the
+	// do-not-call request it took and owes (requestDebt), and
 	// lastLeadBy who recorded it (a tool's name, or "phase <id>"), for the log
 	// of a lead that replaces it. lastLead also keeps a DO_NOT_CALL once the
 	// call is closing (IsDoNotCallKept).
@@ -1099,6 +1100,17 @@ func leadIntent(args map[string]any) string {
 	return strings.ToUpper(strings.TrimSpace(stringArg(args, "intent")))
 }
 
+// requestDebt is what an Actions may also report: whether the do-not-call
+// request it has just answered as recorded is still to be stored (#1248). Only
+// the log reads it: for the conversation the request counts as recorded. An
+// Actions without it owes none.
+type requestDebt interface{ IsRequestOwed() bool }
+
+func (r *Runtime) isRequestOwed() bool {
+	debt, ok := r.actions.(requestDebt)
+	return ok && debt.IsRequestOwed()
+}
+
 // storeLead writes the lead a tool reported. A do-not-call request made while
 // the call is closing is logged with what it replaced (#1234), never with the
 // notes: they are the customer's words.
@@ -1112,6 +1124,9 @@ func (r *Runtime) storeLead(ctx context.Context, lead LeadRequest, tool string) 
 	switch {
 	case !result.IsOK && isRequestWhileClosing:
 		r.log.Warn("do-not-call request not recorded", "tool", tool, "node", r.engine.NodeID(), "error", result.Error)
+	case isRequestWhileClosing && r.isRequestOwed():
+		r.log.Info("do-not-call request taken while the call is closing, still to be stored", "tool", tool,
+			"node", r.engine.NodeID(), "replacedIntent", r.lastLead, "replacedBy", r.lastLeadBy)
 	case isRequestWhileClosing:
 		r.log.Info("do-not-call request recorded while the call is closing", "tool", tool,
 			"node", r.engine.NodeID(), "replacedIntent", r.lastLead, "replacedBy", r.lastLeadBy)
@@ -1173,7 +1188,8 @@ func (r *Runtime) mayReachAPerson() bool {
 //
 // Like record_lead it is bookkeeping, not a step of the conversation: it
 // moves nothing and counts as no turn, and a write that fails is logged and
-// the call goes on. On any other call the declaration means nothing, because
+// the call goes on; a do-not-call request is then tried again by the
+// application (requestDebt). On any other call the declaration means nothing, because
 // one flow serves campaign and single calls alike.
 func (r *Runtime) recordDeclaredLead() {
 	lead, isCut, ok := r.engine.declaredLead()
@@ -1208,7 +1224,11 @@ func (r *Runtime) recordDeclaredLead() {
 	if r.lastLead != "" {
 		fields = append(fields, "replacedIntent", r.lastLead, "replacedBy", r.lastLeadBy)
 	}
-	r.log.Info("declared lead recorded", fields...)
+	if lead.Intent == LeadDoNotCall && r.isRequestOwed() {
+		r.log.Info("declared do-not-call request taken, still to be stored", fields...)
+	} else {
+		r.log.Info("declared lead recorded", fields...)
+	}
 	r.lastLead, r.lastLeadBy = lead.Intent, "phase "+node
 }
 

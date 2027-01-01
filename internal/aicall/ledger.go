@@ -3,6 +3,7 @@
 package aicall
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"maps"
@@ -75,6 +76,10 @@ type callRecorder struct {
 	callEndsBy         func(now time.Time) time.Time
 
 	mu sync.Mutex
+
+	// endedAt is when the conversation ended, for a row that is written later
+	// than that (markEnded); zero is the moment finish runs.
+	endedAt time.Time
 
 	// isStarted says session.Start succeeded: there was a conversation, so
 	// there is a bot share of the call and a row this recorder may write.
@@ -440,6 +445,14 @@ func (r *callRecorder) markFailed(cause string) {
 	r.mu.Unlock()
 }
 
+// markEnded fixes the end of the call on the row at now: what still runs before
+// finish writes it (callActions.settleRequest) is no part of the call.
+func (r *callRecorder) markEnded() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.endedAt = time.Now()
+}
+
 // finish writes what this call leaves behind.
 //
 // The transcript is always the bot's to write — no one else saw the
@@ -482,6 +495,7 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	hangupReason := r.hangupReason
 	isSessionLimited := r.isSessionLimited || r.isSilenceLimited
 	machineKind := r.machineKind
+	endedAt := cmp.Or(r.endedAt, time.Now())
 	// Known on a call placed to a customer whose provider did not fail.
 	opening := r.opening
 	if endReason == "FAILED" || !call.isPlacedToCustomer {
@@ -507,7 +521,6 @@ func (r *callRecorder) finish(ledger Ledger, call *callFacts, log *slog.Logger) 
 	// was told to move them (markHandedOver) they are waiting for a person and
 	// nobody has taken the call: NO_ANSWER, with no missedReason because they
 	// are not missed yet. The final row says which it became (#1042).
-	endedAt := time.Now()
 	status := store.CDRStatusAnswered
 	switch {
 	case endReason == "FAILED":

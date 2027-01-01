@@ -198,14 +198,32 @@ type callActions struct {
 	phaseLine phaseLineWatch
 
 	// leadMu orders the call's lead writes (RecordLead) against a withdrawal
-	// (withdrawInterest) and guards storedLead. It is not mu: a lead write
-	// waits on the attempt store, and mu is the ending's, which the session's
-	// callbacks take.
+	// (withdrawInterest) and guards storedLead and owed. It is not mu: a lead
+	// write waits on the attempt store, and mu is the ending's, which the
+	// session's callbacks take. The retries of an owed request run without it.
 	leadMu sync.Mutex
 	// storedLead is the intent of the last lead this call stored on its
 	// attempt (RecordLead), empty for none: what a withdrawal reads
 	// (withdrawInterest, #743).
 	storedLead string
+	// owed is the do-not-call request whose write failed and which is being
+	// written again (#1248); nil for none.
+	owed *owedRequest
+}
+
+// owedRequest is a do-not-call request the customer has been answered as if it
+// were stored, and which is not stored yet (#1248, owner decision): it is
+// written again until it is, or the call is over. It is kept in memory only.
+type owedRequest struct {
+	notes string
+	// tries counts the writes so far.
+	tries int
+	// stopRetries ends the retries; stopped is closed once they have ended, and
+	// isSettled, read after that, says they ended the debt: the request is
+	// stored, or the attempt takes no lead any more.
+	stopRetries context.CancelFunc
+	stopped     chan struct{}
+	isSettled   bool
 }
 
 // TransferToAgent checks the queue can take the caller, then arms the
@@ -440,6 +458,10 @@ func maskNumber(number string) string {
 // would, and this catches the moves no tool makes (a NO_INPUT rule, a closing
 // target that declares one). The call keeps no interest; its earlier one was
 // withdrawn at the hit (withdrawInterest).
+//
+// A do-not-call request whose write fails is owed (owedRequest): it is answered
+// as if it were stored, and everything the conversation does after a stored one
+// follows. A later lead that is stored replaces it; one that fails does not.
 func (a *callActions) RecordLead(ctx context.Context, request flow.LeadRequest) (flow.Result, error) {
 	if !a.isCampaign() || a.orchestrator.cfg.Leads == nil || a.recorder == nil {
 		// The runtime offers the tool on a campaign call only, so this is a
@@ -457,23 +479,141 @@ func (a *callActions) RecordLead(ctx context.Context, request flow.LeadRequest) 
 			"intent", request.Intent)
 		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
 	}
-	ok, err := a.orchestrator.cfg.Leads.SetLead(ctx, a.recorder.callID,
+	a.stopRetriesLocked()
+	defer a.startRetriesLocked(ctx)
+	isRequest := request.Intent == flow.LeadDoNotCall
+	writeCtx := ctx
+	if isRequest {
+		var cancel context.CancelFunc
+		writeCtx, cancel = context.WithTimeout(ctx, requestTryTimeout)
+		defer cancel()
+	}
+	ok, err := a.orchestrator.cfg.Leads.SetLead(writeCtx, a.recorder.callID,
 		campaign.LeadIntent(request.Intent), request.Notes)
-	if err != nil {
+	switch {
+	case err != nil && isRequest:
+		if a.owed == nil {
+			a.owed = &owedRequest{notes: request.Notes, tries: 1}
+			a.log.Warn("do-not-call request not stored yet; trying again until it is or the call is over", "error", err)
+		}
+		a.takeRequest()
+		return flow.Succeeded(nil, ""), nil
+	case err != nil:
 		a.log.Error("could not save the lead", "intent", request.Intent, "error", err)
 		return flow.Failed("SAVE_FAILED", a.leadHint()), nil
-	}
-	if !ok {
+	case !ok && isRequest:
+		a.owed = nil
+		a.log.Error(requestRejectedLog)
+		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
+	case !ok:
 		a.log.Warn("lead not saved: the attempt is gone or the call already has its final record", "intent", request.Intent)
 		return flow.Failed("NOT_RECORDED", a.leadHint()), nil
 	}
-	a.storedLead = request.Intent
-	if request.Intent == flow.LeadDoNotCall {
+	a.storedLead, a.owed = request.Intent, nil
+	if isRequest {
 		a.takeRequest()
 	}
 	a.log.Info("lead recorded", "intent", request.Intent,
 		"notesRunes", len([]rune(request.Notes)))
 	return flow.Succeeded(nil, ""), nil
+}
+
+const (
+	// requestTryTimeout bounds each try to store a do-not-call request during
+	// the call, and requestRetryWait is the wait between two.
+	requestTryTimeout = 2 * time.Second
+	requestRetryWait  = time.Second
+
+	requestRejectedLog = "do-not-call request not stored: the attempt is gone or the call already has its final record"
+)
+
+// IsRequestOwed reports whether the call owes a do-not-call request: it was
+// answered as if it were stored, and is not stored yet (owedRequest).
+func (a *callActions) IsRequestOwed() bool {
+	a.leadMu.Lock()
+	defer a.leadMu.Unlock()
+	return a.owed != nil
+}
+
+// startRetriesLocked writes the owed request again, in the background, until it
+// is settled, ctx is done or stopRetriesLocked. Nothing without one. The caller
+// holds leadMu; the retries never take it, so a slow store holds up neither the
+// conversation nor a barge-in (canHearOut).
+func (a *callActions) startRetriesLocked(ctx context.Context) {
+	owed := a.owed
+	if owed == nil {
+		return
+	}
+	ctx, owed.stopRetries = context.WithCancel(ctx)
+	owed.stopped = make(chan struct{})
+	go func() {
+		defer close(owed.stopped)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(requestRetryWait):
+			}
+			if a.tryRequest(ctx, owed, requestTryTimeout) == nil {
+				return
+			}
+		}
+	}()
+}
+
+// stopRetriesLocked ends the retries and waits for the one that is running, which
+// is cut off, so that no older write of the request can land after the write the
+// caller is about to make. A request the retries have settled is owed no longer.
+// The caller holds leadMu.
+func (a *callActions) stopRetriesLocked() {
+	if a.owed == nil {
+		return
+	}
+	a.owed.stopRetries()
+	<-a.owed.stopped
+	if a.owed.isSettled {
+		// Also when the attempt takes no lead any more: nothing that reads it
+		// could be written then.
+		a.storedLead, a.owed = flow.LeadDoNotCall, nil
+	}
+}
+
+// tryRequest writes the owed request once more. nil is a request settled: stored,
+// or given up because the attempt takes no lead any more.
+func (a *callActions) tryRequest(ctx context.Context, owed *owedRequest, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	owed.tries++
+	ok, err := a.orchestrator.cfg.Leads.SetLead(ctx, a.recorder.callID, campaign.LeadDoNotCall, owed.notes)
+	switch {
+	case err != nil:
+		a.log.Debug("do-not-call request still not stored", "tries", owed.tries, "error", err)
+		return err
+	case !ok:
+		a.log.Error(requestRejectedLog, "tries", owed.tries)
+	default:
+		a.log.Info("do-not-call request recorded after a write that failed", "tries", owed.tries)
+	}
+	owed.isSettled = true
+	return nil
+}
+
+// settleRequest makes the last try to store an owed request, once the call is
+// over and before its record is written: after that no lead is accepted. The
+// call's context is done by then, so the try has one of its own. The time it
+// takes is not the call's (callRecorder.markEnded).
+func (a *callActions) settleRequest() {
+	a.leadMu.Lock()
+	defer a.leadMu.Unlock()
+	a.stopRetriesLocked()
+	if a.owed == nil {
+		return
+	}
+	a.recorder.markEnded()
+	if err := a.tryRequest(context.Background(), a.owed, leadLastWriteTimeout); err != nil {
+		a.log.Error("do-not-call request not stored: the call is over and the last try failed",
+			"tries", a.owed.tries, "error", err)
+	}
 }
 
 // answerCutClosingLine lets the model's answer to a do-not-call request stand in
@@ -494,12 +634,12 @@ func (a *callActions) answerCutClosingLine() {
 
 // canHearOut reports whether a customer who speaks over the last of the closing
 // line is heard out before the call ends (#1245): on a campaign call whose lead
-// is not DO_NOT_CALL already. Asked without mu: a lead write holds leadMu and
+// is not DO_NOT_CALL already, stored or owed. Asked without mu: a lead write holds leadMu and
 // then takes mu (takeRequest).
 func (a *callActions) canHearOut() bool {
 	a.leadMu.Lock()
 	defer a.leadMu.Unlock()
-	return a.isCampaign() && a.storedLead != flow.LeadDoNotCall
+	return a.isCampaign() && a.storedLead != flow.LeadDoNotCall && a.owed == nil
 }
 
 // hearOutLocked keeps the call up for a customer who spoke over the last of the
@@ -533,7 +673,7 @@ func (a *callActions) isHearingOut() bool {
 }
 
 // takeRequest lets the customer hear the answer to the do-not-call request that
-// has just been recorded: it is the next turn, which the tool's answer asks
+// has just been recorded, or is owed: it is the next turn, which the tool's answer asks
 // for, and the call ends on its playback. Nothing outside hearOutLocked's wait.
 func (a *callActions) takeRequest() {
 	a.mu.Lock()
@@ -624,9 +764,10 @@ func (a *callActions) isAssistantShape() bool {
 	return ok
 }
 
-// leadWithdrawTimeout bounds the write that withdraws a lead
-// (withdrawInterest), which does not end with the call.
-const leadWithdrawTimeout = 5 * time.Second
+// leadLastWriteTimeout bounds the lead writes that do not end with the call: the
+// one that withdraws a lead (withdrawInterest) and the last try of an owed
+// do-not-call request (settleRequest).
+const leadLastWriteTimeout = 5 * time.Second
 
 // withdrawInterest takes back a HIGH or MEDIUM lead this call stored, on a call
 // the assistant-shape rule recognised (#743, owner decision: such a call keeps
@@ -636,16 +777,19 @@ const leadWithdrawTimeout = 5 * time.Second
 // reads follows. Any other lead (LOW, NONE, DO_NOT_CALL) stays, and so does a
 // call with none; a lead already withdrawn is not written again. The write
 // outlives the call's context, which the callee's hangup cancels (the hit can
-// come as the call ends), bounded by leadWithdrawTimeout. It logs what it
-// withdrew, never the notes.
+// come as the call ends), bounded by leadLastWriteTimeout. It logs what it
+// withdrew, never the notes. An owed do-not-call request stays owed: it is
+// written after the withdrawal.
 func (a *callActions) withdrawInterest(ctx context.Context) {
 	a.leadMu.Lock()
 	defer a.leadMu.Unlock()
+	a.stopRetriesLocked()
+	defer a.startRetriesLocked(ctx)
 	withdrawn := a.storedLead
 	if !flow.IsInterestIntent(withdrawn) || a.orchestrator.cfg.Leads == nil || a.recorder == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leadWithdrawTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leadLastWriteTimeout)
 	defer cancel()
 	ok, err := a.orchestrator.cfg.Leads.SetLead(ctx, a.recorder.callID, campaign.LeadNone, "")
 	switch {

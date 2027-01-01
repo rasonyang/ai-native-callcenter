@@ -184,7 +184,8 @@ func newClaimsHarnessModel(t *testing.T, profile provider.Profile, flowJSON, lan
 	h := &claimsHarness{session: session, leg: leg, model: model,
 		sw: &orderedSwitch{}, logs: &syncBuffer{}, queueID: uuid.Must(uuid.NewV7()),
 		done: make(chan struct{})}
-	log := slog.New(slog.NewTextHandler(h.logs, nil))
+	h.recorder = newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
+	log := slog.New(slog.NewTextHandler(h.logs, nil)).With("callId", h.recorder.callID)
 
 	o, err := NewOrchestrator(OrchestratorConfig{
 		Catalog: &fakeCatalog{queues: []catalog.Queue{
@@ -205,7 +206,6 @@ func newClaimsHarnessModel(t *testing.T, profile provider.Profile, flowJSON, lan
 		t.Fatalf("load flow: %v", err)
 	}
 	engine := flow.NewEngine(spec, lang, nil, log)
-	h.recorder = newStartedRecorder(uuid.Must(uuid.NewV7()), time.Now(), nil)
 	h.actions = &callActions{orchestrator: o, session: session, log: log,
 		callerChannel: "chan-9", recorder: h.recorder, facts: testFacts()}
 	h.runtime = flow.NewRuntime(engine, h.actions, flow.NewBackend(backendURL), nil, log)
@@ -223,8 +223,9 @@ func newClaimsHarnessModel(t *testing.T, profile provider.Profile, flowJSON, lan
 		defer close(h.done)
 		o.drive(ctx, session, h.runtime, h.actions, h.recorder, h.budget, log)
 		// What runCall does once drive returns: whatever was waiting for a
-		// closing line will never hear it.
+		// closing line will never hear it, and an owed request has its last try.
 		h.actions.disarm()
+		h.actions.settleRequest()
 	}()
 	return h
 }

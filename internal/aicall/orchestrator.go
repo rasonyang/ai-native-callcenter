@@ -514,6 +514,9 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) (err e
 		campaignID:    headers[headerCampaignID],
 		attemptID:     headers[headerAttemptID],
 	}
+	// Deferred after finish is, so it runs before it: a lead is accepted until
+	// the call has its record.
+	defer actions.settleRequest()
 	// An agent who hangs up first leaves the bot no chance to say what it ran,
 	// and a session that dies with the process leaves it none either; either
 	// way the human path writes the row, so the flow goes onto the caller's

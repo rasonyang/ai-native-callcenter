@@ -67,6 +67,25 @@ type guardLeads struct {
 	writes []flow.LeadRequest
 	// isFailing makes the next write fail (failNext).
 	isFailing bool
+	// fault, when set, says what becomes of the n-th try (from 1) to write
+	// intent, and tries records each of them.
+	fault func(n int, intent string) leadFault
+	tries []leadTry
+}
+
+// leadFault is what the store does with a try to write a lead.
+type leadFault int
+
+const (
+	leadStored leadFault = iota
+	leadFails
+	leadHangs    // until the try's context is done
+	leadRejected // the attempt is gone, or the call has its final record
+)
+
+type leadTry struct {
+	intent string
+	at     time.Time
 }
 
 func (l *guardLeads) failNext() {
@@ -80,6 +99,22 @@ func (l *guardLeads) SetLead(ctx context.Context, _ uuid.UUID, intent campaign.L
 	// done is not made.
 	if err := ctx.Err(); err != nil {
 		return false, err
+	}
+	l.mu.Lock()
+	l.tries = append(l.tries, leadTry{string(intent), time.Now()})
+	var fault leadFault
+	if l.fault != nil {
+		fault = l.fault(len(l.tries), string(intent))
+	}
+	l.mu.Unlock()
+	switch fault {
+	case leadFails:
+		return false, errors.New("the database is away")
+	case leadHangs:
+		<-ctx.Done()
+		return false, ctx.Err()
+	case leadRejected:
+		return false, nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -143,6 +178,9 @@ type leadRigOptions struct {
 	profileName string
 	// budget is the time budget drive runs with; zero is none.
 	budget sessionBudget
+	// fault is what the store does with each try to write a lead
+	// (guardLeads.fault); nil stores them all.
+	fault func(n int, intent string) leadFault
 	// bargeGuard is the session's barge-in guard; zero is quietConfig's none.
 	bargeGuard time.Duration
 }
@@ -161,7 +199,7 @@ func newLeadRig(t *testing.T, opts leadRigOptions) *leadRig {
 	if opts.openingFrames == 0 {
 		opts.openingFrames = heldOpeningFrames
 	}
-	r := &leadRig{finalWait: newVerdictWait(), cut: newVerdictWait(), replay: &holdClock{}, leads: &guardLeads{},
+	r := &leadRig{finalWait: newVerdictWait(), cut: newVerdictWait(), replay: &holdClock{}, leads: &guardLeads{fault: opts.fault},
 		opening: opts.opening, openingFrames: opts.openingFrames}
 	wrap := func(m *fakeModel) provider.VoiceSession {
 		switch {
