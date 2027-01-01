@@ -223,8 +223,9 @@ func newClaimsHarnessModel(t *testing.T, profile provider.Profile, flowJSON, lan
 		defer close(h.done)
 		o.drive(ctx, session, h.runtime, h.actions, h.recorder, h.budget, log)
 		// What runCall does once drive returns: whatever was waiting for a
-		// closing line will never hear it.
+		// closing line will never hear it, and an owed request has its last try.
 		h.actions.disarm()
+		h.actions.settleRequest()
 	}()
 	return h
 }

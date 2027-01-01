@@ -797,12 +797,19 @@ func TestAnAbandonedResponseIsNotTheEndOfTheWait(t *testing.T) {
 func TestARefusedToolCallIsNotTheEndOfTheWait(t *testing.T) {
 	refused := map[string][2]string{
 		"a value the tool does not know": {"classify", `{"value":"do_not_call"}`},
-		"a lead that was not saved":      closingRequestRoutes["record_lead"],
+		"a lead that was not saved":      {flow.ToolRecordLead, `{"intent":"LOW","notes":"Too dear."}`},
 	}
 	for name, first := range refused {
+		// record_lead takes a LOW only in a closing phase that declares no lead.
+		isDeclared := first[0] != flow.ToolRecordLead
+		var leads []string
+		if isDeclared {
+			leads = []string{"NONE"}
+		}
 		start := func(t *testing.T) *tailCall {
-			c := cutTail(t, 125, 25)
-			if first[0] == flow.ToolRecordLead {
+			c := closingTailOn(t, leadRigOptions{flow: tailFlow(t, isDeclared)}, 125, 25)
+			c.cutsIn(t)
+			if !isDeclared {
 				c.leads.failNext()
 			}
 			c.says("u2", "Don't call me again.")
@@ -821,7 +828,7 @@ func TestARefusedToolCallIsNotTheEndOfTheWait(t *testing.T) {
 			c.ended()
 			c.slowResult(t, 3)
 			c.answersTheRequest(t)
-			c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
+			c.assertEnded(t, answerFrames, append(leads, "DO_NOT_CALL")...)
 		})
 		t.Run(name+"/then no request", func(t *testing.T) {
 			c := start(t)
@@ -829,9 +836,19 @@ func TestARefusedToolCallIsNotTheEndOfTheWait(t *testing.T) {
 			c.audio(20)
 			c.saysWords("Goodbye.")
 			c.ended()
-			c.assertEnded(t, 0, "NONE")
+			c.assertEnded(t, 0, leads...)
 		})
 	}
+	// A do-not-call request that was not saved is no refusal: the platform owes
+	// it (#1248), and the customer hears the answer to it.
+	t.Run("a request that was not saved", func(t *testing.T) {
+		c := cutTail(t, 125, 25)
+		c.leads.failNext()
+		route := closingRequestRoutes["record_lead"]
+		c.asksNotToBeCalled(t, route[0], route[1])
+		c.answersTheRequest(t)
+		c.assertEnded(t, answerFrames, "NONE", "DO_NOT_CALL")
+	})
 	t.Run("a hangup the closing phase does not list", func(t *testing.T) {
 		c := closingTailOn(t, leadRigOptions{flow: closingRequestFlow}, 125, 25)
 		c.cutsIn(t)
