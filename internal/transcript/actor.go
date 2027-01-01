@@ -77,6 +77,14 @@ type Line struct {
 	// content.isTranscribedLate marks.
 	SpokenAt time.Time
 
+	// SpokenUntil is when the words ended, when the producer knows: the time
+	// of the SPEECH_STOPPED that closed the caller's utterance. A response
+	// that began before it cannot be a reaction to these words, however late
+	// their transcript arrives, and a response that began after it still can
+	// (#1060). Zero where the provider reports no end, or the transcript beat
+	// it, and then SpokenAt is the only time there is.
+	SpokenUntil time.Time
+
 	// ProductionStartedAt is when producing this line began, when the
 	// producer knows: the response's start for the bot's words or a tool call
 	// made in it. Only those can answer caller speech; the actor uses it to
@@ -432,7 +440,16 @@ func (a *Actor) handle(line Line) {
 	// the turn a caller cut can arrive after their speech began; neither is a
 	// reaction. seq is not reordered for a late line either way: seq is the
 	// cursor the backfill resumes from, and a moved row is a missed line.
-	isLate := !line.SpokenAt.IsZero() && line.SpokenAt.Before(a.latestReactionStartedAt)
+	// The end of the words is the time to compare with, when it is known: a
+	// response that began between the caller's first and last word answers
+	// something else, and only one that began after they finished can be the
+	// reaction to them (#1060). Without an end the start is all there is, and
+	// the older rule stands.
+	spokenUntil := line.SpokenUntil
+	if spokenUntil.IsZero() {
+		spokenUntil = line.SpokenAt
+	}
+	isLate := !spokenUntil.IsZero() && spokenUntil.Before(a.latestReactionStartedAt)
 	if isLate {
 		content = maps.Clone(content)
 		content["isTranscribedLate"] = true

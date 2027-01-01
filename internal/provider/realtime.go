@@ -152,6 +152,12 @@ type Realtime struct {
 	// session. It is bounded by the number of utterances in the call and dies
 	// with it.
 	speechStarts map[string]time.Time
+	// speechStops remembers when the speech_stopped of each caller utterance
+	// was seen, by item id, so the transcript that completes for it can say
+	// when the words ended as well as when they began (#1060). The completed
+	// transcript removes its entry; one whose transcript never completes keeps
+	// its entry for the rest of the session, as speechStarts does.
+	speechStops map[string]time.Time
 	// responseItemID identifies the assistant's current audio item, which is
 	// what truncation refers to. It belongs to one response: it is cleared when
 	// the next response is created and once the item has been truncated, so a
@@ -468,6 +474,7 @@ func New(profile Profile, log *slog.Logger, opts ...Option) (*Realtime, error) {
 		responseCreatedDeadline: responseCreatedTimeout,
 		stallHoldDeadline:       stallHoldTimeout,
 		speechStarts:            map[string]time.Time{},
+		speechStops:             map[string]time.Time{},
 	}, nil
 }
 
@@ -1955,6 +1962,9 @@ func (r *Realtime) handle(event *wireEvent) {
 	case "input_audio_buffer.speech_stopped":
 		r.mu.Lock()
 		r.isCallerSpeaking = false
+		if event.ItemID != "" {
+			r.speechStops[event.ItemID] = time.Now()
+		}
 		// A provider this client answers for never answers the caller itself,
 		// so the watch over its answer has nothing to watch: the turn is asked
 		// for, or declined, by the call (AnswerCallerTurn).
@@ -1984,7 +1994,7 @@ func (r *Realtime) handle(event *wireEvent) {
 		isLine, isAskedAgain := r.onResponseCreated(event.Response)
 		r.signal(watchResponseStarted)
 		r.emit(Event{Type: EventTypeResponseStarted, IsSpokenLine: isLine,
-			IsLineAskedAgain: isAskedAgain})
+			IsLineAskedAgain: isAskedAgain, StartedAt: time.Now()})
 
 	case "response.output_item.added":
 		// Only the item carrying speech can be truncated. A turn that says
@@ -2092,9 +2102,11 @@ func (r *Realtime) handle(event *wireEvent) {
 		r.mu.Lock()
 		startedAt := r.speechStarts[event.ItemID]
 		delete(r.speechStarts, event.ItemID)
+		endedAt := r.speechStops[event.ItemID]
+		delete(r.speechStops, event.ItemID)
 		r.mu.Unlock()
 		r.emit(Event{Type: EventTypeInputTranscript, Text: event.Transcript, IsFinal: true,
-			ItemID: event.ItemID, StartedAt: startedAt})
+			ItemID: event.ItemID, StartedAt: startedAt, EndedAt: endedAt})
 		r.onCallerTranscript(event.Transcript)
 
 	case "ping":

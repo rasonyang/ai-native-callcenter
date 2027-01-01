@@ -178,7 +178,7 @@ func TestTheRecorderCarriesSpeechAndResponseStartsIntoTheTranscript(t *testing.T
 			}
 
 			recorder.toolCallAt("record_lead", `{"intent":"LOW"}`, responseStartedAt)
-			recorder.sayAt(store.SpeakerCustomer, transcriptLagCallerWords, spokenAt)
+			recorder.sayAt(store.SpeakerCustomer, transcriptLagCallerWords, spokenAt, time.Time{})
 			flush()
 
 			lines := transcripts.get(callID)

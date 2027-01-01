@@ -751,3 +751,52 @@ func TestAKeypressKeepsItsReasonThroughTheCue(t *testing.T) {
 		t.Errorf("the turn was reported cut by %q, want the keypress", got[1].InterruptedBy)
 	}
 }
+
+// The end of the caller's speech rides with the final transcript when the
+// engine reports it, so a response that began mid-sentence is not read as the
+// answer to the sentence (#1060). A transcript that beats ACTIVITY_END carries
+// no end, and the start decides as it did for #587.
+func TestCallerTranscriptCarriesTheEndOfTheSpeech(t *testing.T) {
+	f := newFakeLive(t, acceptSetup)
+	session := startedSession(t, f)
+	var now atomic.Int64
+	session.clock = func() time.Time { return time.Unix(0, now.Load()).UTC() }
+
+	start := time.Unix(1_700_000_000, 0).UTC()
+	now.Store(start.UnixNano())
+	f.send(activityStartFrame)
+	awaitEvent(t, session, speech)
+	now.Store(start.Add(2 * time.Second).UnixNano())
+	f.send(activityEndFrame)
+	awaitEvent(t, session, speechEnd)
+	now.Store(start.Add(3 * time.Second).UnixNano())
+	f.send(callerWordsFrame("Where is my order"))
+	heardEvent := awaitEvent(t, session, heard)
+
+	if !heardEvent.StartedAt.Equal(start) {
+		t.Errorf("StartedAt = %v, want %v", heardEvent.StartedAt, start)
+	}
+	if want := start.Add(2 * time.Second); !heardEvent.EndedAt.Equal(want) {
+		t.Errorf("EndedAt = %v, want %v", heardEvent.EndedAt, want)
+	}
+
+	// A transcript that arrives before the engine says the caller stopped.
+	now.Store(start.Add(10 * time.Second).UnixNano())
+	f.send(callerWordsFrame("and another thing"))
+	heardEvent = awaitEvent(t, session, heard)
+	if !heardEvent.EndedAt.IsZero() {
+		t.Errorf("EndedAt = %v on a transcript that beat ACTIVITY_END, want zero", heardEvent.EndedAt)
+	}
+
+	// The stop that arrives after it belongs to no transcript and is not
+	// carried by the next one.
+	now.Store(start.Add(11 * time.Second).UnixNano())
+	f.send(activityEndFrame)
+	awaitEvent(t, session, speechEnd)
+	now.Store(start.Add(12 * time.Second).UnixNano())
+	f.send(callerWordsFrame("one more"))
+	heardEvent = awaitEvent(t, session, heard)
+	if !heardEvent.EndedAt.IsZero() {
+		t.Errorf("EndedAt = %v carried from an earlier utterance's stop, want zero", heardEvent.EndedAt)
+	}
+}

@@ -29,3 +29,24 @@ which survives changes to the image because it is checked at every boot.
 | enabled, module absent | **refuses to start**, exit 1, naming what would otherwise happen |
 | disabled, module absent | starts, exit 0, logs "live transcription disabled" |
 | enabled, module present | starts, exit 0, and `<load module="mod_audio_stream"/>` is in `modules.conf.xml` |
+
+## The late-transcript mark (`content.isTranscribedLate`)
+
+A caller's words are transcribed after they are spoken, and can arrive after
+the bot's reaction to them. The row carries `speechStartMs` (when the words
+began) beside `offsetMs` (when the transcript arrived), and
+`content.isTranscribedLate` says a reaction already reached the ledger.
+
+The mark compares the reaction's start with **the end of the caller's speech**,
+not its start: a response created while the caller was still speaking answers
+something else, and only one created after they finished can be the answer to
+those words. The end is the matching `SPEECH_STOPPED`, carried with the final
+transcript (`Event.EndedAt`).
+
+Two engines report no usable end, and there the start decides as it always did:
+doubao has no speech-end event (its transcript completing *is* the engine
+deciding the caller stopped), and a Gemini transcript can arrive before
+`ACTIVITY_END`. The response's own creation time is used as its start
+(`Event.StartedAt` on `RESPONSE_STARTED`), not the moment the call handles that
+event, which can be later and would make a mid-sentence response look like one
+that came after the speech.
