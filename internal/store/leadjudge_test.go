@@ -19,6 +19,8 @@ type judgeEnv struct {
 	*attemptEnv
 	judges *LeadJudgeStore
 	hook   uuid.UUID
+	// announced are the callbacks OnCallbackFiled was told about.
+	announced []Callback
 }
 
 // bothLeads is v0.9.2's AICC_LEAD_JUDGE_INTENTS, HIGH,MEDIUM; highOnly is the
@@ -34,6 +36,8 @@ func openJudged(t *testing.T, judged campaign.LeadJudgeIntents) *judgeEnv {
 	t.Helper()
 	e := openAttempts(t)
 	e.st.LeadJudgeIntents = judged
+	env := &judgeEnv{attemptEnv: e}
+	e.st.OnCallbackFiled = func(cb Callback) { env.announced = append(env.announced, cb) }
 	e.ledger, e.attempts = e.st.Ledger(), e.st.Attempts()
 	sub, err := e.st.Webhooks().Create(context.Background(), WebhookSubscriptionWrite{
 		Name: "crm", URL: "https://crm.example.com/hook", IsEnabled: true,
@@ -41,7 +45,8 @@ func openJudged(t *testing.T, judged campaign.LeadJudgeIntents) *judgeEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &judgeEnv{attemptEnv: e, judges: e.st.LeadJudgements(), hook: sub.SubscriptionID}
+	env.judges, env.hook = e.st.LeadJudgements(), sub.SubscriptionID
+	return env
 }
 
 // call runs one campaign call of the contact: the lead it records (none when

@@ -1085,6 +1085,13 @@ func announceCallback(ctx context.Context, pub callbackPublisher) func(store.Cal
 	}
 }
 
+// filedCallback tells the live event stream about a callback a campaign call
+// filed for its lead, as announceCallback does for one the bot took.
+func filedCallback(ctx context.Context, pub callbackPublisher) func(store.Callback) {
+	announce := announceCallback(ctx, pub)
+	return func(callback store.Callback) { announce(callback, true) }
+}
+
 // announceCampaign tells the live event stream how a campaign stands.
 //
 // Supervision only: the scope names no agent, so an agent's stream never

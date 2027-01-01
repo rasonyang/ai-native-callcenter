@@ -78,6 +78,10 @@ type Store struct {
 	// attempt just learned how it went — from a CDR landing. The store cannot
 	// reach the event stream, so whoever wires it up hands in the announcer.
 	OnCallbackSettled func(Callback)
+	// OnCallbackFiled, when set, is told about every callback a campaign call
+	// filed for its lead, after the transaction that wrote it holds: the CDR's,
+	// a verdict's, or the sweep's of overdue judgements.
+	OnCallbackFiled func(Callback)
 	// OnAttemptFinished, when set, is told about every campaign attempt whose
 	// outcome was just written or revised, after the transaction holds. The
 	// dialer's actor wakes on it; the store cannot reach the actor, so whoever

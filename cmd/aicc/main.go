@@ -161,6 +161,9 @@ func run() error {
 	// A callback learns how its last attempt went when that call's CDR lands;
 	// every screen that can act on one is told the same moment.
 	st.OnCallbackSettled = settledCallback(ctx, hub)
+	// A campaign call files a callback without the bot's take_message. Set here,
+	// before any store is built from st.
+	st.OnCallbackFiled = filedCallback(ctx, hub)
 	// A campaign contact's retry stays inside the outer calling hours.
 	st.OutboundHours = cfg.OutboundHours
 	st.CampaignFrequencyWindow = cfg.CampaignFrequencyWindow
