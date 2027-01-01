@@ -25,6 +25,7 @@ import {
   AGENT_ID,
   type Backend,
 } from '@/test/harness'
+import { renderApp } from '@/test/app'
 import {
   notAllowed,
   pendingWrite,
@@ -434,6 +435,40 @@ describe('a refused call control', () => {
     await refetch()
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
     expect(answerButton()).toBeEnabled()
+  })
+
+  it('is said on the card when the agent comes back to it', async () => {
+    let answerMute: ((response: Response) => void) | undefined
+    const { backend: api, user } = renderApp(
+      '/agent',
+      {
+        calls: [callFixture('TALKING')],
+        handle: (r) =>
+          r.path === `/calls/${CALL_ID}/mute`
+            ? new Promise<Response>((resolve) => { answerMute = resolve })
+            : undefined,
+      },
+      { role: 'AGENT' },
+    )
+    const card = () => screen.findByRole('group', { name: /call controls/i })
+    await user.click(within(await card()).getByRole('button', { name: /^mute$/i }))
+    await waitFor(() => expect(answerMute).toBeDefined())
+
+    await user.click(screen.getByRole('link', { name: 'Contacts' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: /call controls/i })).toBeNull())
+    const callReads = () => api.requests.filter((r) => r.method === 'GET' && r.path === '/calls/mine').length
+    const reads = callReads()
+    answerMute!(refusal(503, 'SWITCH_DOWN'))
+    // The answer has been taken once the calls are read again after it.
+    await waitFor(() => expect(callReads()).toBeGreaterThan(reads))
+    // The bar was not pressed.
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await user.click(screen.getByRole('link', { name: 'Dashboard' }))
+    await card()
+    expect(screen.getByRole('alert')).toHaveTextContent('The telephony switch is unreachable.')
+    const bar = document.querySelector<HTMLElement>('[data-softphone-bar]')!
+    expect(within(bar).queryByRole('alert')).toBeNull()
   })
 
   it('says a refused transfer on the bar or on the card, whichever sent it', async () => {

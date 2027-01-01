@@ -485,6 +485,43 @@ describe('a refused call control', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
     expect(answerButton()).toBeEnabled()
   })
+
+  it('answer goes once the same leg is talking after all', async () => {
+    const { api, user, refetch } = await renderBar({
+      calls: [offer(CALL_ID, 'leg-1')],
+      handle: refusing('answer'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^answer$/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The telephony switch is unreachable.')
+    const answered = callFixture('TALKING')
+    answered.parties[1].partyId = 'leg-1'
+    api.calls = [answered]
+    await refetch()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^mute$/i })).toBeEnabled())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each([
+    ['muted', mutedCall(), /^unmute$/i],
+    ['held', callFixture('HELD'), /^resume$/i],
+  ])('goes for good once the leg is %s without a press here', async (_case, changed, button) => {
+    const { api, user, refetch } = await renderBar({
+      calls: [callFixture('TALKING')],
+      handle: refusing('mute'),
+    })
+    await user.click(await screen.findByRole('button', { name: /^mute$/i }))
+    await screen.findByRole('alert')
+    api.calls = [changed]
+    await refetch()
+    await screen.findByRole('button', { name: button })
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // Back as it was at the press, the leg does not bring the message back.
+    api.calls = [callFixture('TALKING')]
+    await refetch()
+    await waitFor(() => expect(screen.queryByRole('button', { name: button })).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })
 
 /**

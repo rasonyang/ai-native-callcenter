@@ -168,7 +168,7 @@ function CallPanel({ call }: { call: CallSnapshot }) {
   // Dialling on a screen whose owner was the one being rung.
   const { data: presence } = usePresence(true)
   const mine = myParty(call, presence?.agentId)
-  const actions = useCallActions(mine?.partyId, call.callId)
+  const actions = useCallActions({ surface: 'card', callId: call.callId, leg: mine })
   const other = otherParty(call, mine?.agentId)
   const elapsedSec = useElapsedSec(conversationStartedAt(call, presence?.agentId))
 

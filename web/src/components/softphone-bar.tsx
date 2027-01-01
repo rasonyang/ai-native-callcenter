@@ -434,7 +434,7 @@ function ActionBar({ call }: { call?: CallSnapshot }) {
 
   const agentId = presence?.agentId
   const mine = call ? myParty(call, agentId) : undefined
-  const actions = useCallActions(mine?.partyId, call?.callId)
+  const actions = useCallActions({ surface: 'bar', callId: call?.callId, leg: mine })
   const isOffered = mine?.state === 'RINGING'
   const isUnanswered = isOffered || mine?.state === 'DIALING'
   const isHeld = mine?.state === 'HELD'
