@@ -57,9 +57,10 @@ const recordingFlushWait = 2 * time.Second
 
 // botRowWait is how long a finished call's CALL_CDR waits for the bot's session
 // on the call to end, which is when the bot has written its row. The session
-// ends with its leg and gives the write 5 s; the rest is for whatever it was
-// doing at that moment.
-const botRowWait = 10 * time.Second
+// ends with its leg, and then makes up to three writes of at most 5 s each: a
+// lead it withdraws, the last try of an owed do-not-call request (#1248), and
+// the row. The rest is for whatever it was doing at that moment.
+const botRowWait = 20 * time.Second
 
 // QueueDirectory resolves a queue's name to its identity. The switch speaks in
 // names; the ledger speaks in ids.
