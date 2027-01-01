@@ -475,16 +475,25 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 			cdr.HangupCause = endingCause(snap, originator)
 		}
 		switch {
+		case snap.CallType == events.CallTypeOutbound && !placed:
+			// The originator is the leg that faces the customer, because this
+			// platform placed it (an AI outbound call) or because it is the
+			// trunk leg left after a transferred agent's own leg ended. The
+			// customer's number is then what was dialled, so it belongs in
+			// toNumber; fromNumber is the DID the call went out from when
+			// there is one, else the caller id that leg presents. An agent's
+			// call to a DID is OUTBOUND too, but there the originator is the
+			// agent and the DID is what they dialled (#80, #1217).
+			cdr.FromNumber = cdr.DID
+			if cdr.FromNumber == "" {
+				cdr.FromNumber = originator.PlacingExtension
+			}
+			if cdr.FromNumber == "" {
+				cdr.FromNumber = originator.OtherNumber
+			}
+			cdr.ToNumber = originator.Number
 		case cdr.DID == "":
 			cdr.ToNumber = originator.OtherNumber
-		case snap.CallType == events.CallTypeOutbound && !placed:
-			// A DID on a call this platform placed is the number the call
-			// went out from, not one anybody dialled — and the leg the
-			// registry calls the originator is the customer's, because we
-			// created it. An agent's call to a DID is OUTBOUND too and carries
-			// the DID from the bot leg, but there the originator is the agent
-			// and the DID is what they dialled (#80).
-			cdr.FromNumber, cdr.ToNumber = cdr.DID, originator.Number
 		default:
 			cdr.ToNumber = cdr.DID
 		}

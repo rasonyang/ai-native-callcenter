@@ -107,6 +107,12 @@ func adoptDumps(t *testing.T, application string, dumps ...map[string]string) (*
 
 func adoptDumpsWith(t *testing.T, agents AgentLookup, application string, dumps ...map[string]string) (*Registry, []LiveChannel) {
 	t.Helper()
+	registry, _, live := adoptDumpsWithCoordinator(t, agents, application, dumps...)
+	return registry, live
+}
+
+func adoptDumpsWithCoordinator(t *testing.T, agents AgentLookup, application string, dumps ...map[string]string) (*Registry, *Coordinator, []LiveChannel) {
+	t.Helper()
 	var rows []string
 	byID := make(map[string]string, len(dumps))
 	for _, d := range dumps {
@@ -134,7 +140,7 @@ func adoptDumpsWith(t *testing.T, agents AgentLookup, application string, dumps 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return registry, live
+	return registry, c, live
 }
 
 // The switch writes dialed_user on the calling leg too once it bridges to
@@ -143,69 +149,222 @@ func adoptDumpsWith(t *testing.T, agents AgentLookup, application string, dumps 
 // came to be (#1202).
 func TestAnAdoptedCallingLegIsNotTakenForTheAgentItDialled(t *testing.T) {
 	t.Parallel()
+	const customerNumber = "13900139000"
 	for _, tc := range []struct {
 		name            string
 		caller          map[string]string
 		callerAgent     *uuid.UUID
 		callerExtension string
+		wantType        events.CallType
+		wantNumber      string
+		wantFrom        string
+		wantTo          string
+		hangupDID       string
 	}{
 		{"an outside caller sent to an extension", map[string]string{
 			"Call-Direction": "inbound", "Caller-ANI": "13800138000",
-		}, nil, ""},
+		}, nil, "", events.CallTypeInbound, "13800138000", "", "", ""},
 		{"an internal call", map[string]string{
 			"Call-Direction": "inbound", "Caller-ANI": otherExtension,
 			"variable_aicc_extension": otherExtension,
-		}, &otherAgentID, otherExtension},
+		}, &otherAgentID, otherExtension, events.CallTypeInternal, otherExtension, "", "", ""},
 		{"an internal call placed with click-to-dial", map[string]string{
 			"Call-Direction": "outbound", "Caller-ANI": agentExtension,
 			"variable_aicc_extension": otherExtension, "variable_aicc_placed_by": PlacedByDial,
-		}, &otherAgentID, otherExtension},
-		{"a customer we dialled, transferred to an extension", map[string]string{
-			"Call-Direction": "outbound", "Caller-ANI": "95001",
-		}, nil, ""},
+		}, &otherAgentID, otherExtension, events.CallTypeInternal, otherExtension, "", "", ""},
+		{"a customer we dialled from a phone, transferred to an extension", map[string]string{
+			"Call-Direction": "outbound", "Caller-ANI": "1010",
+			"variable_aicc_destination": customerNumber, "variable_aicc_placing_extension": "1010",
+		}, nil, "", events.CallTypeOutbound, customerNumber, "1010", customerNumber, ""},
+		{"a click-to-dial customer, transferred to an extension", map[string]string{
+			"Call-Direction": "outbound", "Caller-ANI": customerNumber,
+			"variable_aicc_destination": customerNumber, "variable_aicc_placing_extension": "1010",
+		}, nil, "", events.CallTypeOutbound, customerNumber, "1010", customerNumber, ""},
+		{"an AI outbound customer transferred to an extension", map[string]string{
+			"Call-Direction": "outbound", "Caller-ANI": "95099",
+			"variable_aicc_placed_by": PlacedByDialAI, "variable_aicc_placed_to": customerNumber,
+			"variable_aicc_did": "95099",
+		}, nil, "", events.CallTypeOutbound, customerNumber, "95099", customerNumber, "95099"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			for _, calleeFirst := range []bool{false, true} {
+				name := "caller listed first"
+				if calleeFirst {
+					name = "callee listed first"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					callID := uuid.Must(uuid.NewV7())
+					callerID, agentID := uuid.NewString(), uuid.NewString()
+					caller := map[string]string{
+						"Unique-ID": callerID, "Other-Leg-Unique-ID": agentID,
+						"Caller-Channel-Bridged-Time": "1760000005000000",
+						"Caller-Context":              "aicc", "Caller-Destination-Number": agentExtension, "Answer-State": "answered",
+						"variable_aicc_call_id": callID.String(), "variable_dialed_user": agentExtension,
+						"variable_aicc_parent_channel": callerID, // exported, so on both legs
+						// aicc_internal exports INTERNAL on the calling leg too,
+						// overwriting the type the call had (#1217).
+						"variable_aicc_call_type": string(events.CallTypeInternal),
+					}
+					maps.Copy(caller, tc.caller)
+					agent := map[string]string{
+						"Unique-ID": agentID, "Other-Leg-Unique-ID": callerID, "Call-Direction": "outbound",
+						"Caller-Channel-Bridged-Time": "1760000005000000",
+						"Caller-Context":              "aicc", "Caller-Destination-Number": agentExtension, "Answer-State": "answered",
+						"variable_aicc_call_id":        callID.String(),
+						"variable_dialed_user":         agentExtension,
+						"variable_aicc_parent_channel": callerID,
+						"variable_aicc_call_type":      string(events.CallTypeInternal),
+					}
+					dumps := []map[string]string{caller, agent}
+					if calleeFirst {
+						dumps = []map[string]string{agent, caller}
+					}
+					registry, coordinator, _ := adoptDumpsWithCoordinator(t, &presenceCalls{}, "bridge", dumps...)
+					if tc.hangupDID != "" {
+						coordinator.Handle(t.Context(), raw("CHANNEL_HANGUP_COMPLETE", callerID, "outbound", map[string]string{
+							"variable_aicc_did": tc.hangupDID, "variable_billsec": "4", "Caller-Context": "aicc",
+							"variable_aicc_placed_by": PlacedByDialAI,
+						}))
+					}
+					snap, err := registry.Snapshot(callID)
+					if err != nil {
+						t.Fatalf("snapshot: %v", err)
+					}
+					if snap.CallType != tc.wantType {
+						t.Errorf("adopted call type = %q, want %q", snap.CallType, tc.wantType)
+					}
+					if got := originatorOf(t, snap).Number; got != tc.wantNumber {
+						t.Errorf("originator number = %q, want %q", got, tc.wantNumber)
+					}
+					want := map[string]*uuid.UUID{callerID: tc.callerAgent, agentID: &testAgentID}
+					wantExtension := map[string]string{callerID: tc.callerExtension, agentID: agentExtension}
+					for _, p := range snap.Parties {
+						w, ok := want[p.ChannelID]
+						if !ok {
+							continue
+						}
+						delete(want, p.ChannelID)
+						if (p.AgentID == nil) != (w == nil) || (w != nil && *p.AgentID != *w) {
+							t.Errorf("leg %s has agent %v, want %v", p.ChannelID, p.AgentID, w)
+						}
+						if p.ExtensionNumber != wantExtension[p.ChannelID] {
+							t.Errorf("leg %s is at extension %q, want %q", p.ChannelID, p.ExtensionNumber, wantExtension[p.ChannelID])
+						}
+					}
+					if len(want) != 0 {
+						t.Errorf("legs not adopted: %v (parties %+v)", want, snap.Parties)
+					}
+					if tc.wantFrom != "" || tc.wantTo != "" {
+						cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+						if cdr.FromNumber != tc.wantFrom || cdr.ToNumber != tc.wantTo {
+							t.Errorf("assembled record = %q -> %q, want %q -> %q",
+								cdr.FromNumber, cdr.ToNumber, tc.wantFrom, tc.wantTo)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// A leg raised towards one of our phones carries no aicc_extension. Once it is
+// transferred on to another extension it is the calling leg, outbound, with
+// its own id in aicc_parent_channel and INTERNAL exported by aicc_internal;
+// without the type aicc_internal preserved it reads as a dialled customer
+// (#1217).
+func TestAnAdoptedTransferredInternalLegKeepsItsPreservedType(t *testing.T) {
+	t.Parallel()
+	for _, preserved := range []events.CallType{events.CallTypeInternal, events.CallTypeOutbound, events.CallTypeInbound} {
+		preserved := preserved
+		t.Run(string(preserved), func(t *testing.T) {
+			t.Parallel()
 			callID := uuid.Must(uuid.NewV7())
-			callerID, agentID := uuid.NewString(), uuid.NewString()
+			callerID, calleeID := uuid.NewString(), uuid.NewString()
+			callerDirection := "outbound"
+			if preserved == events.CallTypeInbound {
+				callerDirection = "inbound"
+			}
 			caller := map[string]string{
-				"Unique-ID": callerID, "Other-Leg-Unique-ID": agentID,
-				"Caller-Context": "aicc", "Caller-Destination-Number": agentExtension, "Answer-State": "answered",
-				"variable_aicc_call_id": callID.String(), "variable_dialed_user": agentExtension,
-				"variable_aicc_parent_channel": callerID, // exported, so on both legs
+				"Unique-ID": callerID, "Other-Leg-Unique-ID": calleeID,
+				"Call-Direction": callerDirection, "Caller-Context": "aicc", "Answer-State": "answered",
+				"Caller-ANI": "1001", "Caller-Destination-Number": "1003",
+				"variable_aicc_call_id":          callID.String(),
+				"variable_dialed_user":           "1003",
+				"variable_aicc_parent_channel":   callerID,
+				"variable_aicc_call_type":        string(events.CallTypeInternal),
+				"variable_aicc_call_type_before": string(preserved),
 			}
-			maps.Copy(caller, tc.caller)
-			agent := map[string]string{
-				"Unique-ID": agentID, "Other-Leg-Unique-ID": callerID, "Call-Direction": "outbound",
-				"Caller-Context": "aicc", "Caller-Destination-Number": agentExtension, "Answer-State": "answered",
-				"variable_aicc_call_id": callID.String(), "variable_dialed_user": agentExtension,
-				"variable_aicc_parent_channel": callerID,
+			callee := map[string]string{
+				"Unique-ID": calleeID, "Other-Leg-Unique-ID": callerID,
+				"Call-Direction": "outbound", "Caller-Context": "aicc", "Answer-State": "answered",
+				"Caller-ANI": "1001", "Caller-Destination-Number": "1003",
+				"variable_aicc_call_id":          callID.String(),
+				"variable_dialed_user":           "1003",
+				"variable_aicc_parent_channel":   callerID,
+				"variable_aicc_call_type":        string(events.CallTypeInternal),
+				"variable_aicc_call_type_before": string(preserved),
 			}
-			registry, _ := adoptDumpsWith(t, &presenceCalls{}, "bridge", caller, agent)
+			for _, calleeFirst := range []bool{false, true} {
+				dumps := []map[string]string{caller, callee}
+				if calleeFirst {
+					dumps = []map[string]string{callee, caller}
+				}
+				registry, _ := adoptDumpsWith(t, noAgents{}, "bridge", dumps...)
+				snap, err := registry.Snapshot(callID)
+				if err != nil {
+					t.Fatalf("snapshot: %v", err)
+				}
+				if snap.CallType != preserved {
+					t.Errorf("calleeFirst=%v: adopted call type = %q, want preserved %q",
+						calleeFirst, snap.CallType, preserved)
+				}
+				if got := originatorOf(t, snap).ChannelID; got != callerID {
+					t.Errorf("calleeFirst=%v: originator = %s, want the calling leg %s",
+						calleeFirst, got, callerID)
+				}
+			}
+		})
+	}
+	t.Run("without a preserved type", func(t *testing.T) {
+		t.Parallel()
+		callID := uuid.Must(uuid.NewV7())
+		callerID, calleeID := uuid.NewString(), uuid.NewString()
+		caller := map[string]string{
+			"Unique-ID": callerID, "Other-Leg-Unique-ID": calleeID,
+			"Call-Direction": "outbound", "Caller-Context": "aicc", "Answer-State": "answered",
+			"Caller-ANI": "1001", "Caller-Destination-Number": "1003",
+			"variable_aicc_call_id":        callID.String(),
+			"variable_dialed_user":         "1003",
+			"variable_aicc_parent_channel": callerID,
+			"variable_aicc_call_type":      string(events.CallTypeInternal),
+		}
+		callee := map[string]string{
+			"Unique-ID": calleeID, "Other-Leg-Unique-ID": callerID,
+			"Call-Direction": "outbound", "Caller-Context": "aicc", "Answer-State": "answered",
+			"Caller-ANI": "1001", "Caller-Destination-Number": "1003",
+			"variable_aicc_call_id":        callID.String(),
+			"variable_dialed_user":         "1003",
+			"variable_aicc_parent_channel": callerID,
+			"variable_aicc_call_type":      string(events.CallTypeInternal),
+		}
+		for _, calleeFirst := range []bool{false, true} {
+			dumps := []map[string]string{caller, callee}
+			if calleeFirst {
+				dumps = []map[string]string{callee, caller}
+			}
+			registry, _ := adoptDumpsWith(t, noAgents{}, "bridge", dumps...)
 			snap, err := registry.Snapshot(callID)
 			if err != nil {
 				t.Fatalf("snapshot: %v", err)
 			}
-			want := map[string]*uuid.UUID{callerID: tc.callerAgent, agentID: &testAgentID}
-			wantExtension := map[string]string{callerID: tc.callerExtension, agentID: agentExtension}
-			for _, p := range snap.Parties {
-				w, ok := want[p.ChannelID]
-				if !ok {
-					continue
-				}
-				delete(want, p.ChannelID)
-				if (p.AgentID == nil) != (w == nil) || (w != nil && *p.AgentID != *w) {
-					t.Errorf("leg %s has agent %v, want %v", p.ChannelID, p.AgentID, w)
-				}
-				if p.ExtensionNumber != wantExtension[p.ChannelID] {
-					t.Errorf("leg %s is at extension %q, want %q", p.ChannelID, p.ExtensionNumber, wantExtension[p.ChannelID])
-				}
+			if snap.CallType != events.CallTypeInternal {
+				t.Errorf("calleeFirst=%v: adopted call type = %q, want INTERNAL",
+					calleeFirst, snap.CallType)
 			}
-			if len(want) != 0 {
-				t.Errorf("legs not adopted: %v (parties %+v)", want, snap.Parties)
-			}
-		})
-	}
+		}
+	})
 }
 
 func originatorOf(t *testing.T, snap Snapshot) *PartySnapshot {

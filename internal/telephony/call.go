@@ -238,6 +238,11 @@ type Party struct {
 	// presence can say.
 	ExtensionNumber string
 
+	// PlacingExtension is the extension of the phone that placed this call,
+	// stamped on the trunk leg by aicc_outbound.lua (#1217). Unlike
+	// ExtensionNumber it does not mark this leg as being at one of our phones.
+	PlacingExtension string
+
 	CreatedAt    time.Time
 	AnsweredAt   time.Time
 	ReleasedAt   time.Time
@@ -1035,12 +1040,15 @@ type PartySnapshot struct {
 	// ExtensionNumber is the phone this leg is at, when it is one of ours; see
 	// Party.ExtensionNumber for why it is not the same question as AgentID, and
 	// why a caller id that merely resembles an extension never sets it.
-	ExtensionNumber string     `json:"extensionNumber,omitempty"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	AnsweredAt      *time.Time `json:"answeredAt,omitempty"`
-	ReleasedAt      *time.Time `json:"releasedAt,omitempty"`
-	IsBotLeg        bool       `json:"isBotLeg,omitempty"`
-	IsMuted         bool       `json:"isMuted,omitempty"`
+	ExtensionNumber string `json:"extensionNumber,omitempty"`
+	// PlacingExtension is the extension of the phone that placed this call,
+	// stamped on the trunk leg by aicc_outbound.lua (#1217).
+	PlacingExtension string     `json:"-"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	AnsweredAt       *time.Time `json:"answeredAt,omitempty"`
+	ReleasedAt       *time.Time `json:"releasedAt,omitempty"`
+	IsBotLeg         bool       `json:"isBotLeg,omitempty"`
+	IsMuted          bool       `json:"isMuted,omitempty"`
 	// ReleaseCause, Bridges, BilledSec, SIPStatus, EndedBy and RingStartedAt
 	// feed the CDR (hangupCause, talkSec, ringSec, tech) and never go on the
 	// wire: the contract does not declare them on PartySnapshot, and the HTTP
@@ -1082,18 +1090,19 @@ func (c *Call) Snapshot() Snapshot {
 	}
 	for _, p := range c.Parties {
 		ps := PartySnapshot{
-			PartyID:         p.PartyID,
-			ChannelID:       p.ChannelID,
-			Role:            p.Role,
-			State:           p.State,
-			Number:          p.Number,
-			OtherNumber:     p.OtherNumber,
-			AgentID:         p.AgentID,
-			ExtensionNumber: p.ExtensionNumber,
-			CreatedAt:       p.CreatedAt,
-			ReleaseCause:    p.ReleaseCause,
-			IsBotLeg:        p.IsBotLeg,
-			IsMuted:         p.IsMuted,
+			PartyID:          p.PartyID,
+			ChannelID:        p.ChannelID,
+			Role:             p.Role,
+			State:            p.State,
+			Number:           p.Number,
+			OtherNumber:      p.OtherNumber,
+			AgentID:          p.AgentID,
+			ExtensionNumber:  p.ExtensionNumber,
+			PlacingExtension: p.PlacingExtension,
+			CreatedAt:        p.CreatedAt,
+			ReleaseCause:     p.ReleaseCause,
+			IsBotLeg:         p.IsBotLeg,
+			IsMuted:          p.IsMuted,
 			Bridges: slices.DeleteFunc(slices.Clone(p.Bridges),
 				func(b BridgeSpan) bool { return b.AwaitedChannelID != "" }),
 			BilledSec: p.BilledSec,

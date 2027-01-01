@@ -93,6 +93,27 @@ else
   session:setVariable("export_vars", with_exported(session:getVariable("export_vars"), "aicc_did"))
 end
 
+-- The number this call is being dialled at, put on the trunk leg alone. After
+-- a transfer to an extension the switch writes the callee's number into the
+-- destination and dialed_user of the leg, so the trunk leg has to carry the
+-- number the customer was dialled at for a process that finds the call after
+-- a restart (#1217). nolocal leaves the placing leg's own aicc_destination
+-- stamp (click-to-dial's aicc_destination is what the call was for) untouched;
+-- the trunk leg gets this call's actual destination instead of an old stamp.
+local destination = session:getVariable("destination_number")
+if destination ~= nil and destination ~= "" then
+  session:execute("export", "nolocal:aicc_destination=" .. destination)
+end
+
+-- The extension that placed this call (click-to-dial or a phone's own INVITE),
+-- put on the trunk leg under its own name so the CDR can name the agent's
+-- extension as the caller after the placing leg has gone (#1217). Not called
+-- aicc_extension: that marks a leg as one of our phones.
+local placing_extension = session:getVariable("aicc_extension")
+if placing_extension ~= nil and placing_extension ~= "" then
+  session:execute("export", "nolocal:aicc_placing_extension=" .. placing_extension)
+end
+
 -- A transfer into this path from a call already being recorded keeps that file
 -- going: recording_follow_transfer rides the leg, and a second record_session
 -- on the same channel would fight it for the same key.

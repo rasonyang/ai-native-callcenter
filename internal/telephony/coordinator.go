@@ -857,6 +857,7 @@ func (c *Coordinator) addParty(ctx context.Context, callID uuid.UUID, ev SwitchE
 		// call an agent's phone placed, and a call handed to a phone nobody is
 		// signed in at as one that never left the building (#284).
 		p.ExtensionNumber = managedExtensionOf(ev)
+		p.PlacingExtension = ev.Raw.Variable("aicc_placing_extension")
 		if isAgentLeg {
 			p.AgentID = &agentID
 			if p.ExtensionNumber == "" {
@@ -2239,6 +2240,24 @@ func otherNumber(ev SwitchEvent) string {
 // random contact user rather than an extension.
 func legNumber(ev SwitchEvent) string {
 	if ev.Direction == DirectionInbound {
+		return ev.ANI
+	}
+	if !isCalledLeg(ev) {
+		// On a calling leg dialed_user and the destination name the callee
+		// once it has bridged to user/<extension> (#1202). The leg's own
+		// number is the managed phone it is at (click-to-dial's aicc_extension)
+		// or the number the call was for (aicc_destination, stamped by the
+		// placement and exported to the customer's leg), falling back to its
+		// ANI when neither is there.
+		if ext := ev.Raw.Variable("aicc_extension"); ext != "" {
+			return ext
+		}
+		if destination := ev.Raw.Variable("aicc_destination"); destination != "" {
+			return destination
+		}
+		if to := ev.Raw.Variable(VarPlacedTo); to != "" {
+			return to
+		}
 		return ev.ANI
 	}
 	if dialed := ev.Raw.Variable("dialed_user"); dialed != "" {
