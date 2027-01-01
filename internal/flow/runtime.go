@@ -44,7 +44,7 @@ type Runtime struct {
 	// lastLead is the intent of the last lead this call recorded, and
 	// lastLeadBy who recorded it (a tool's name, or "phase <id>"), for the log
 	// of a lead that replaces it. lastLead also keeps a DO_NOT_CALL once the
-	// call is closing (isDoNotCallKept).
+	// call is closing (IsDoNotCallKept).
 	lastLead, lastLeadBy string
 	// wrapUpDeadline is set once the call has used most of its time budget:
 	// when the limit falls due. Instructions renders the time left from the
@@ -158,6 +158,18 @@ func (r *Runtime) IsDoNotCallTaken(name, arguments string) bool {
 	return ok
 }
 
+// IsDoNotCallWhileClosing reports whether a tool call makes a do-not-call
+// request once the call is closing, also one that repeats a request already
+// recorded. Judged before Dispatch; it reads and changes nothing.
+func (r *Runtime) IsDoNotCallWhileClosing(name, arguments string) bool {
+	args := parseArguments(arguments)
+	if name == ToolRecordLead {
+		return r.engine.IsTerminal() && leadIntent(args) == LeadDoNotCall
+	}
+	_, _, ok := r.doNotCallWhileClosing(name, args)
+	return ok
+}
+
 // doNotCallWhileClosing is Engine.doNotCallWhileClosing for a call of a slot
 // tool that the phase the call is in, or the one it closed from, allows, on a
 // call that records leads.
@@ -174,9 +186,9 @@ func (r *Runtime) doNotCallWhileClosing(name string, args map[string]any) (lead 
 	return r.engine.doNotCallWhileClosing(name, args, tool.Slot, value)
 }
 
-// isDoNotCallKept reports whether the call is closing with a DO_NOT_CALL lead
+// IsDoNotCallKept reports whether the call is closing with a DO_NOT_CALL lead
 // recorded: no later lead replaces it then (#1234).
-func (r *Runtime) isDoNotCallKept() bool {
+func (r *Runtime) IsDoNotCallKept() bool {
 	return r.engine.IsTerminal() && r.lastLead == LeadDoNotCall
 }
 
@@ -445,7 +457,7 @@ func (r *Runtime) Dispatch(ctx context.Context, name, arguments string) (output 
 		}
 	}
 	output, newNode = r.execute(ctx, name, args)
-	if isDoNotCall && !r.isDoNotCallKept() {
+	if isDoNotCall && !r.IsDoNotCallKept() {
 		// The tool has run as it would in the phase the call closed from, and
 		// the call stays where it is: only the lead is recorded.
 		if isCut {
@@ -1041,7 +1053,7 @@ func (r *Runtime) run(ctx context.Context, name string, args map[string]any) (Re
 // unless it says DO_NOT_CALL (#1234): the phase is judged at dispatch, so a
 // record_lead made after a tool moved the call into such a phase is refused,
 // and one made before the move is taken and then replaced on entry (a
-// DO_NOT_CALL not by a closing phase's NONE or LOW, isDoNotCallKept). The refusal carries no
+// DO_NOT_CALL not by a closing phase's NONE or LOW, IsDoNotCallKept). The refusal carries no
 // hint, so nothing invites a retry and a closing line riding in a sibling
 // tool's answer is not diluted.
 //
@@ -1063,7 +1075,7 @@ func (r *Runtime) recordLead(ctx context.Context, args map[string]any) string {
 		return Failed(fmt.Sprintf("%q is not a lead intent; use one of %s",
 			stringArg(args, "intent"), strings.Join(LeadIntents, ", ")), "").asToolOutput()
 	}
-	if r.isDoNotCallKept() {
+	if r.IsDoNotCallKept() {
 		r.log.Info("lead not recorded: the do-not-call request stays while the call is closing",
 			"tool", ToolRecordLead, "node", r.engine.NodeID(), "intent", intent)
 		if intent == LeadDoNotCall {
@@ -1173,7 +1185,7 @@ func (r *Runtime) recordDeclaredLead() {
 		r.log.Debug("declared lead ignored: not a campaign call", "node", node, "intent", lead.Intent)
 		return
 	}
-	if r.isDoNotCallKept() && (lead.Intent == LeadNone || lead.Intent == LeadLow) {
+	if r.IsDoNotCallKept() && (lead.Intent == LeadNone || lead.Intent == LeadLow) {
 		// "Record it, then close": the closing phase's NONE is no change of
 		// mind (#1234).
 		r.log.Info("declared lead not recorded: the do-not-call request stays while the call is closing",
