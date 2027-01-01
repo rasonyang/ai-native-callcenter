@@ -222,6 +222,14 @@ type Session struct {
 	// frames in that order, and a wrong start on one line is the smaller error.
 	callerStartedAt time.Time
 
+	// callerStoppedAt is when voice activity last reported the caller stopping.
+	// It rides with the next final transcript as the end of the words, so a
+	// response that began while the caller was still speaking is not read as a
+	// reaction to them (#1060). Cleared when a transcript carries it, and by a
+	// new start, whose end it cannot be. Zero when the transcript arrived
+	// before ACTIVITY_END, and then the comparison falls back to the start.
+	callerStoppedAt time.Time
+
 	// isAfterCut and isAfterCall say the words that arrive now belong to a turn
 	// that was cut (interrupted) or that ended in a tool call: they open nothing.
 	// Both end at the next boundary, stimulus or turn.

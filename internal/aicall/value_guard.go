@@ -387,5 +387,5 @@ func (r *callRecorder) contradictedResult(name, output, movedTo string) {
 	if movedTo != "" {
 		content["movedTo"] = movedTo
 	}
-	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content, "", 0, 0, time.Time{}, time.Time{})
+	r.add(store.SpeakerBot, store.TranscriptKindToolResult, name, content, "", 0, 0, time.Time{}, time.Time{}, time.Time{})
 }

@@ -278,6 +278,7 @@ func (s *Session) onCallerStarted() {
 	s.mu.Lock()
 	s.noteStimulusLocked()
 	s.callerStartedAt = s.now()
+	s.callerStoppedAt = time.Time{}
 	s.isLineOwed = false
 	s.isOwedByClient = false
 	s.isAnswerOwed.Store(false)
@@ -291,6 +292,7 @@ func (s *Session) onCallerStopped() {
 	s.endHeld(false)
 	s.mu.Lock()
 	s.noteStimulusLocked()
+	s.callerStoppedAt = s.now()
 	s.mu.Unlock()
 	s.emit(provider.Event{Type: provider.EventTypeSpeechStopped})
 }
@@ -304,9 +306,17 @@ func (s *Session) onInputTranscript(text string) {
 	s.noteStimulusLocked()
 	startedAt := s.callerStartedAt
 	s.callerStartedAt = time.Time{}
+	endedAt := s.callerStoppedAt
+	s.callerStoppedAt = time.Time{}
+	if !endedAt.IsZero() && (startedAt.IsZero() || endedAt.Before(startedAt)) {
+		// The stop belongs to no utterance this transcript is: one that
+		// arrived after a stop with no start, or a stop recorded before the
+		// start it would close. It is not carried (#1060).
+		endedAt = time.Time{}
+	}
 	s.mu.Unlock()
 	s.emit(provider.Event{Type: provider.EventTypeInputTranscript, Text: text, IsFinal: true,
-		StartedAt: startedAt})
+		StartedAt: startedAt, EndedAt: endedAt})
 }
 
 //
@@ -394,7 +404,8 @@ func (s *Session) beginTurn() {
 	s.mu.Unlock()
 
 	s.dog.Signal(provider.WatchResponseStarted)
-	s.emit(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine})
+	s.emit(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine,
+		StartedAt: s.now()})
 	if held != "" {
 		s.said.WriteString(held)
 		s.emit(provider.Event{Type: provider.EventTypeOutputTranscript, Text: held})
@@ -869,7 +880,8 @@ func (s *Session) onTurnStalled(hasAudioArrived bool) {
 	s.log.Warn("turn abandoned", "reason", reason, "hasAudioArrived", hasAudioArrived)
 	s.releaseContext("a turn was abandoned")
 	if !wasOpen {
-		s.emit(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine})
+		s.emit(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine,
+			StartedAt: s.now()})
 	}
 	s.flushTranscript()
 	// Not fatal: the session is still usable and the caller heard whatever did

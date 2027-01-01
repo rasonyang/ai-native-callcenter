@@ -176,7 +176,8 @@ func (s *Session) onTurnStarted(event *wireEvent) {
 
 	s.isTurnOpen.Store(true)
 	s.dog.Signal(provider.WatchResponseStarted)
-	s.emit(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine})
+	s.emit(provider.Event{Type: provider.EventTypeResponseStarted, IsSpokenLine: isLine,
+		StartedAt: s.now()})
 
 	// The words of a line this client handed the engine are this client's to
 	// report: the provider sends no text events for one.
@@ -323,7 +324,7 @@ func (s *Session) onToolCalls(event *wireEvent) {
 	s.toolResults = make(map[string]string, len(order))
 	s.mu.Unlock()
 
-	s.emit(provider.Event{Type: provider.EventTypeResponseStarted})
+	s.emit(provider.Event{Type: provider.EventTypeResponseStarted, StartedAt: s.now()})
 	for _, item := range event.Items {
 		arguments := item.Arguments
 		if arguments == "" {

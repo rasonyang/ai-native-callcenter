@@ -898,13 +898,13 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// callee's all the same, for the rule of #743.
 					// Only the answer guard notes that the caller has spoken
 					// (#1186).
-					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt)
+					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt, event.SpokenUntil)
 					guard.onBackchannel()
 					actions.onSpeechDeclined()
 					o.onAssistantRecognised(ctx, event.assistantShape, &assistant, session, runtime,
 						actions, log)
 				} else if event.IsFinal {
-					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt)
+					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt, event.SpokenUntil)
 					runtime.OnCallerSpoke(event.Text)
 					fw.onCallerSpoke()
 					guard.onCallerWords(event.Text)

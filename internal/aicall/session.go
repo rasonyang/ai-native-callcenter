@@ -103,6 +103,13 @@ type Event struct {
 	// no speech start.
 	SpokenAt time.Time
 
+	// SpokenUntil is, on a CUSTOMER_SAID, when the caller's speech ended: the
+	// time the provider reported it stopping (Event.EndedAt). A response that
+	// began before it is not a reaction to these words, however late their
+	// transcript arrives (#1060). Zero where the provider reports no end, or
+	// the transcript beat it.
+	SpokenUntil time.Time
+
 	// TurnStartedAt is, on a final BOT_SAID or a TOOL_CALL, when the response
 	// carrying it began. A response that began before the caller spoke cannot
 	// be a reaction to that speech even when its final transcript or tool call
@@ -1841,7 +1848,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 		}
 
 	case provider.EventTypeResponseStarted:
-		s.beginTurn(event.IsSpokenLine, event.IsLineAskedAgain)
+		s.beginTurnAt(event.IsSpokenLine, event.IsLineAskedAgain, event.StartedAt)
 		s.settlePendingFinals(fateNewTurn)
 		// A turn the new one replaced before it ended may owe its finals.
 		s.emitDueBotFinals()
@@ -2479,6 +2486,15 @@ func (s *Session) endInterruptedTurn() bool {
 // reply it would be judged as a claim no tool backs ("let me check"). The same
 // goes for the opening's replay: the turn that says it is the opening (#1180).
 func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
+	s.beginTurnAt(isSpokenLine, isLineAskedAgain, time.Time{})
+}
+
+// beginTurnAt is beginTurn with the time the provider created the response,
+// when the client reports it. A turn stamped at the moment this goroutine
+// reaches the event can look like one that began after the caller stopped
+// speaking, which makes a response made mid-sentence read as an answer to that
+// sentence (#1060). Zero is the time of handling.
+func (s *Session) beginTurnAt(isSpokenLine, isLineAskedAgain bool, startedAt time.Time) {
 	s.mu.Lock()
 	if s.isOpeningTurnLocked(s.turnSeq) {
 		// Before its words go: hooks that run after this turn has started
@@ -2499,7 +2515,10 @@ func (s *Session) beginTurn(isSpokenLine, isLineAskedAgain bool) {
 	s.prevTurn, s.prevTurnHadAudio = s.turnSeq, s.turnPlayedLocked()
 	s.isTurnPlayed, s.turnAudibleSeq = false, 0
 	s.turnSeq++
-	s.turnStartedAt = time.Now().UTC()
+	s.turnStartedAt = startedAt
+	if s.turnStartedAt.IsZero() {
+		s.turnStartedAt = time.Now().UTC()
+	}
 	s.turnText = s.turnText[:0]
 	s.turnTextHasDeltas = false
 	s.isTurnTextCut = false

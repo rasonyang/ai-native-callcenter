@@ -233,6 +233,7 @@ func TestAToolCallIsAWholeTurn(t *testing.T) {
 	f := newFakeDoubao(t, acceptSession)
 	session := startedSession(t, f)
 
+	before := time.Now().UTC()
 	f.send(map[string]any{
 		"type": "response.function_call_arguments.done",
 		"items": []map[string]any{
@@ -246,6 +247,12 @@ func TestAToolCallIsAWholeTurn(t *testing.T) {
 		provider.EventTypeToolCall,
 		provider.EventTypeResponseDone,
 	)
+	// This protocol reports no speech end, so the response's own start is what
+	// decides whether a tool call can be a reaction to caller speech (#1060).
+	if startedAt := events[0].StartedAt; startedAt.IsZero() ||
+		startedAt.Before(before.Add(-time.Second)) || startedAt.After(time.Now().UTC()) {
+		t.Errorf("StartedAt = %v on the tool-call response, want ~%v", startedAt, before)
+	}
 	if got := events[1]; got.ToolCallID != "call-a" || got.ToolName != "lookup_balance" ||
 		got.ToolArgs != `{"accountId":"42"}` {
 		t.Errorf("the first tool call is %+v, want the item as it arrived", got)
@@ -462,5 +469,38 @@ func TestACompletedTranscriptCarriesWhenItsStartedArrived(t *testing.T) {
 	ev = awaitEvent(t, session, provider.EventTypeInputTranscript)
 	if !ev.StartedAt.IsZero() {
 		t.Errorf("StartedAt = %v on a transcript that had no .started, want zero", ev.StartedAt)
+	}
+}
+
+// This protocol has no speech-end event: the transcript completing is the
+// engine deciding the caller stopped. So the final transcript carries no end,
+// and the response's start carries the time the provider created it (#1060).
+func TestAFinalTranscriptCarriesNoSpeechEndAndTheResponseCarriesItsStart(t *testing.T) {
+	f := newFakeDoubao(t, acceptSession)
+	session := startedSession(t, f)
+
+	f.send(map[string]any{"type": "conversation.item.input_audio_transcription.started"})
+	awaitEvent(t, session, provider.EventTypeSpeechStarted)
+	f.send(map[string]any{"type": "conversation.item.input_audio_transcription.completed",
+		"text": "an objection"})
+	ev := awaitEvent(t, session, provider.EventTypeInputTranscript)
+	if !ev.IsFinal {
+		t.Fatalf("event = %+v, want a final transcript", ev)
+	}
+	if ev.StartedAt.IsZero() {
+		t.Error("StartedAt is zero on a transcript that had a start")
+	}
+	if !ev.EndedAt.IsZero() {
+		t.Errorf("EndedAt = %v on a protocol with no speech end, want zero", ev.EndedAt)
+	}
+
+	before := time.Now().UTC()
+	f.send(map[string]any{"type": "response.output_audio.started"})
+	ev = awaitEvent(t, session, provider.EventTypeResponseStarted)
+	if ev.StartedAt.IsZero() {
+		t.Fatal("StartedAt is zero on RESPONSE_STARTED")
+	}
+	if ev.StartedAt.Before(before.Add(-time.Second)) || ev.StartedAt.After(time.Now().UTC()) {
+		t.Errorf("StartedAt = %v, want ~%v", ev.StartedAt, before)
 	}
 }

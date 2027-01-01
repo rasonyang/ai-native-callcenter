@@ -286,3 +286,55 @@ func TestACompletedCallerTranscriptCarriesWhenTheSpeechStarted(t *testing.T) {
 		t.Errorf("StartedAt = %v on a transcript that had no speech_started, want zero", ev.StartedAt)
 	}
 }
+
+// The end of the speech is what tells a response made mid-sentence from one
+// that answers the sentence, so the final transcript carries it too (#1060).
+func TestACompletedCallerTranscriptCarriesWhenTheSpeechEnded(t *testing.T) {
+	f, session := startControlled(t, OpenAIProfile())
+
+	f.send(map[string]any{"type": "input_audio_buffer.speech_started", "item_id": "item-1"})
+	awaitEvent(t, session, EventTypeSpeechStarted)
+	spoke := time.Now().UTC()
+	f.send(map[string]any{"type": "input_audio_buffer.speech_stopped", "item_id": "item-1"})
+	awaitEvent(t, session, EventTypeSpeechStopped)
+	stopped := time.Now().UTC()
+	f.send(map[string]any{"type": "conversation.item.input_audio_transcription.completed",
+		"item_id": "item-1", "transcript": "an objection"})
+	ev := awaitEvent(t, session, EventTypeInputTranscript)
+	if ev.StartedAt.IsZero() || ev.StartedAt.Before(spoke.Add(-time.Second)) {
+		t.Errorf("StartedAt = %v, want the speech_started time ~%v", ev.StartedAt, spoke)
+	}
+	if ev.EndedAt.IsZero() || ev.EndedAt.Before(stopped.Add(-time.Second)) {
+		t.Errorf("EndedAt = %v, want the speech_stopped time ~%v", ev.EndedAt, stopped)
+	}
+	if ev.EndedAt.Before(ev.StartedAt) {
+		t.Errorf("EndedAt = %v is before StartedAt = %v", ev.EndedAt, ev.StartedAt)
+	}
+
+	// An utterance whose speech never stopped carries no end.
+	f.send(map[string]any{"type": "input_audio_buffer.speech_started", "item_id": "item-2"})
+	awaitEvent(t, session, EventTypeSpeechStarted)
+	f.send(map[string]any{"type": "conversation.item.input_audio_transcription.completed",
+		"item_id": "item-2", "transcript": "no end seen"})
+	ev = awaitEvent(t, session, EventTypeInputTranscript)
+	if !ev.EndedAt.IsZero() {
+		t.Errorf("EndedAt = %v on a transcript whose speech never stopped, want zero", ev.EndedAt)
+	}
+}
+
+// The response's start is when the provider created it, not when the consumer
+// reaches the event: the gap between the two is what made a response that began
+// while the caller was speaking look like one made after they finished (#1060).
+func TestAResponseStartedCarriesWhenItWasCreated(t *testing.T) {
+	f, session := startControlled(t, OpenAIProfile())
+
+	before := time.Now().UTC()
+	f.send(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp-1"}})
+	ev := awaitEvent(t, session, EventTypeResponseStarted)
+	if ev.StartedAt.IsZero() {
+		t.Fatal("StartedAt is zero on RESPONSE_STARTED")
+	}
+	if ev.StartedAt.Before(before.Add(-time.Second)) || ev.StartedAt.After(time.Now().UTC()) {
+		t.Errorf("StartedAt = %v, want the time the response was created, ~%v", ev.StartedAt, before)
+	}
+}

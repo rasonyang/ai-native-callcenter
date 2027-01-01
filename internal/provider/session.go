@@ -298,7 +298,20 @@ type Event struct {
 	// model may already have reacted to them — and a line stamped at arrival
 	// can land later than the reaction it caused. Zero where the provider
 	// reports no speech start.
+	//
+	// On EventTypeResponseStarted it is when the response was created, as the
+	// client saw it, rather than when the consumer gets round to the event:
+	// the gap between the two is what makes a response that began while the
+	// caller was speaking look like one made after they finished (#1060).
 	StartedAt time.Time
+
+	// EndedAt is when the caller's speech ended, on a final
+	// EventTypeInputTranscript: the time the matching SPEECH_STOPPED was seen.
+	// A response that began before this time cannot be a reaction to the
+	// words, however late their transcript arrives (#1060). Zero where the
+	// provider reports no speech end, or when the transcript arrived before
+	// it, and then the comparison falls back to StartedAt.
+	EndedAt time.Time
 
 	// ToolCallID, ToolName and ToolArgs describe a function call
 	// (EventTypeToolCall). ToolArgs is a JSON object.
