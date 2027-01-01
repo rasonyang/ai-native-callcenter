@@ -1220,6 +1220,9 @@ type Callback struct {
 	LastAttemptCallID *uuid.UUID `json:"lastAttemptCallId,omitempty"`
 	LastAttemptAt     *time.Time `json:"lastAttemptAt,omitempty"`
 	LastAttemptStatus string     `json:"lastAttemptStatus,omitempty"`
+	// LeadIntent is the lead a campaign call filed the callback for; empty on
+	// one the bot took from a caller.
+	LeadIntent string `json:"leadIntent,omitempty"`
 }
 
 // Callback statuses.
@@ -1491,6 +1494,7 @@ func callbackFromRow(row queries.Callback) Callback {
 	if row.LastAttemptStatus != nil {
 		cb.LastAttemptStatus = *row.LastAttemptStatus
 	}
+	cb.LeadIntent = deref(row.LeadIntent)
 	return cb
 }
 

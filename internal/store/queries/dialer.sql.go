@@ -652,7 +652,7 @@ func (q *Queries) ListDialingAttempts(ctx context.Context, ownerInstanceID *stri
 const listRunningCampaigns = `-- name: ListRunningCampaigns :many
 
 
-SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, c.owner_instance_id, d.number AS did_number
+SELECT c.id, c.name, c.did_id, c.status, c.pause_reason, c.time_zone, c.calling_window, c.default_country_code, c.max_concurrent, c.ring_timeout_sec, c.retry_policy, c.follow_up_queue_id, c.created_at, c.updated_at, c.started_at, c.finished_at, c.owner_instance_id, c.callback_lead_intents, d.number AS did_number
 FROM campaigns c
 JOIN dids d ON d.id = c.did_id
 WHERE c.status = 'RUNNING'
@@ -696,6 +696,7 @@ func (q *Queries) ListRunningCampaigns(ctx context.Context, ownerInstanceID *str
 			&i.Campaign.StartedAt,
 			&i.Campaign.FinishedAt,
 			&i.Campaign.OwnerInstanceID,
+			&i.Campaign.CallbackLeadIntents,
 			&i.DidNumber,
 		); err != nil {
 			return nil, err

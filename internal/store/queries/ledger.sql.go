@@ -46,7 +46,7 @@ const claimCallback = `-- name: ClaimCallback :one
 UPDATE callbacks
 SET status = 'CLAIMED', handled_by = $2
 WHERE id = $1 AND status = 'OPEN'
-RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name
+RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name, lead_intent
 `
 
 type ClaimCallbackParams struct {
@@ -71,6 +71,7 @@ func (q *Queries) ClaimCallback(ctx context.Context, arg ClaimCallbackParams) (C
 		&i.LastAttemptAt,
 		&i.LastAttemptStatus,
 		&i.CallerName,
+		&i.LeadIntent,
 	)
 	return i, err
 }
@@ -450,7 +451,7 @@ const handleCallback = `-- name: HandleCallback :one
 UPDATE callbacks
 SET status = $2, handled_by = $3, handled_at = now()
 WHERE id = $1
-RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name
+RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name, lead_intent
 `
 
 type HandleCallbackParams struct {
@@ -476,6 +477,7 @@ func (q *Queries) HandleCallback(ctx context.Context, arg HandleCallbackParams) 
 		&i.LastAttemptAt,
 		&i.LastAttemptStatus,
 		&i.CallerName,
+		&i.LeadIntent,
 	)
 	return i, err
 }
@@ -713,7 +715,7 @@ func (q *Queries) InsertCDR(ctx context.Context, arg InsertCDRParams) (InsertCDR
 const insertCallback = `-- name: InsertCallback :one
 INSERT INTO callbacks (id, call_id, queue_id, phone_number, message, caller_name)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name
+RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name, lead_intent
 `
 
 type InsertCallbackParams struct {
@@ -749,6 +751,7 @@ func (q *Queries) InsertCallback(ctx context.Context, arg InsertCallbackParams) 
 		&i.LastAttemptAt,
 		&i.LastAttemptStatus,
 		&i.CallerName,
+		&i.LeadIntent,
 	)
 	return i, err
 }
@@ -1179,7 +1182,7 @@ func (q *Queries) ListCDRs(ctx context.Context, arg ListCDRsParams) ([]Cdr, erro
 }
 
 const listCallbacks = `-- name: ListCallbacks :many
-SELECT c.id, c.call_id, c.queue_id, c.phone_number, c.message, c.status, c.created_at, c.handled_by, c.handled_at, c.last_attempt_call_id, c.last_attempt_at, c.last_attempt_status, c.caller_name, u.display_name AS handled_by_name
+SELECT c.id, c.call_id, c.queue_id, c.phone_number, c.message, c.status, c.created_at, c.handled_by, c.handled_at, c.last_attempt_call_id, c.last_attempt_at, c.last_attempt_status, c.caller_name, c.lead_intent, u.display_name AS handled_by_name
 FROM callbacks c
 LEFT JOIN users u ON u.id = c.handled_by
 WHERE ($1::text = '' OR c.status = $1)
@@ -1228,6 +1231,7 @@ func (q *Queries) ListCallbacks(ctx context.Context, arg ListCallbacksParams) ([
 			&i.Callback.LastAttemptAt,
 			&i.Callback.LastAttemptStatus,
 			&i.Callback.CallerName,
+			&i.Callback.LeadIntent,
 			&i.HandledByName,
 		); err != nil {
 			return nil, err
@@ -1585,7 +1589,7 @@ func (q *Queries) LockCallAttempt(ctx context.Context, arg LockCallAttemptParams
 }
 
 const lockCallbackToDo = `-- name: LockCallbackToDo :one
-SELECT id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name FROM callbacks
+SELECT id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name, lead_intent FROM callbacks
 WHERE call_id = $1::uuid AND status IN ('OPEN', 'CLAIMED')
 FOR UPDATE
 `
@@ -1611,6 +1615,7 @@ func (q *Queries) LockCallbackToDo(ctx context.Context, callID uuid.UUID) (Callb
 		&i.LastAttemptAt,
 		&i.LastAttemptStatus,
 		&i.CallerName,
+		&i.LeadIntent,
 	)
 	return i, err
 }
@@ -1658,7 +1663,7 @@ const markCallbackAttempt = `-- name: MarkCallbackAttempt :one
 UPDATE callbacks
 SET last_attempt_call_id = $2, last_attempt_at = now(), last_attempt_status = NULL
 WHERE id = $1 AND status = 'CLAIMED' AND handled_by = $3
-RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name
+RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name, lead_intent
 `
 
 type MarkCallbackAttemptParams struct {
@@ -1684,6 +1689,7 @@ func (q *Queries) MarkCallbackAttempt(ctx context.Context, arg MarkCallbackAttem
 		&i.LastAttemptAt,
 		&i.LastAttemptStatus,
 		&i.CallerName,
+		&i.LeadIntent,
 	)
 	return i, err
 }
@@ -1783,7 +1789,7 @@ const releaseCallback = `-- name: ReleaseCallback :one
 UPDATE callbacks
 SET status = 'OPEN', handled_by = NULL
 WHERE id = $1 AND status = 'CLAIMED' AND handled_by = $2
-RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name
+RETURNING id, call_id, queue_id, phone_number, message, status, created_at, handled_by, handled_at, last_attempt_call_id, last_attempt_at, last_attempt_status, caller_name, lead_intent
 `
 
 type ReleaseCallbackParams struct {
@@ -1808,6 +1814,7 @@ func (q *Queries) ReleaseCallback(ctx context.Context, arg ReleaseCallbackParams
 		&i.LastAttemptAt,
 		&i.LastAttemptStatus,
 		&i.CallerName,
+		&i.LeadIntent,
 	)
 	return i, err
 }
@@ -2135,7 +2142,7 @@ FROM cdrs d
 WHERE d.call_id = $1
   AND c.last_attempt_call_id = d.call_id
   AND ($2::uuid IS NULL OR c.id = $2)
-RETURNING c.id, c.call_id, c.queue_id, c.phone_number, c.message, c.status, c.created_at, c.handled_by, c.handled_at, c.last_attempt_call_id, c.last_attempt_at, c.last_attempt_status, c.caller_name
+RETURNING c.id, c.call_id, c.queue_id, c.phone_number, c.message, c.status, c.created_at, c.handled_by, c.handled_at, c.last_attempt_call_id, c.last_attempt_at, c.last_attempt_status, c.caller_name, c.lead_intent
 `
 
 type SettleCallbackAttemptParams struct {
@@ -2172,6 +2179,7 @@ func (q *Queries) SettleCallbackAttempt(ctx context.Context, arg SettleCallbackA
 			&i.LastAttemptAt,
 			&i.LastAttemptStatus,
 			&i.CallerName,
+			&i.LeadIntent,
 		); err != nil {
 			return nil, err
 		}
@@ -2196,7 +2204,7 @@ const updateCallbackDetail = `-- name: UpdateCallbackDetail :one
 UPDATE callbacks c
 SET phone_number = $2, message = $3, caller_name = $4
 WHERE c.id = $1
-RETURNING c.id, c.call_id, c.queue_id, c.phone_number, c.message, c.status, c.created_at, c.handled_by, c.handled_at, c.last_attempt_call_id, c.last_attempt_at, c.last_attempt_status, c.caller_name,
+RETURNING c.id, c.call_id, c.queue_id, c.phone_number, c.message, c.status, c.created_at, c.handled_by, c.handled_at, c.last_attempt_call_id, c.last_attempt_at, c.last_attempt_status, c.caller_name, c.lead_intent,
     coalesce((SELECT u.display_name FROM users u WHERE u.id = c.handled_by), '')::text AS handled_by_name
 `
 
@@ -2235,6 +2243,7 @@ func (q *Queries) UpdateCallbackDetail(ctx context.Context, arg UpdateCallbackDe
 		&i.Callback.LastAttemptAt,
 		&i.Callback.LastAttemptStatus,
 		&i.Callback.CallerName,
+		&i.Callback.LeadIntent,
 		&i.HandledByName,
 	)
 	return i, err

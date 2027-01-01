@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -217,8 +218,8 @@ func (f attemptFinisher) fromCDR(ctx context.Context, q *queries.Queries, cdr CD
 		return nil, fmt.Errorf("lock attempt: %w", err)
 	}
 	// The judgement of the call becomes owed before the finish routine runs, so
-	// the routine already sees it PENDING and leaves a HIGH lead's callback to
-	// the verdict (leadSideEffects). A call the deployment does not judge (a
+	// the routine already sees it PENDING and leaves the lead's callback to the
+	// verdict (leadSideEffects). A call the deployment does not judge (a
 	// lead it does not list, shorter than the minimum duration) is finished as
 	// with the judge off. The declared lead and the duration are two triggers
 	// of one judgement: the single OweLeadJudgement, and a call whose attempt
@@ -491,26 +492,26 @@ func isInterest(l campaign.LeadIntent) bool {
 }
 
 // leadSideEffects applies what the call concluded: a DO_NOT_CALL goes on the
-// list, a HIGH lead files one callback. Both are idempotent, because a revised
-// CDR runs the routine again for the same attempt.
+// list, a lead the campaign calls back (CallbackLeadIntents, as it is now)
+// files one callback. Both are idempotent, because a revised CDR runs the
+// routine again for the same attempt.
 //
-// While a text model is still to judge the lead (PENDING) a HIGH lead files
-// nothing: the callback waits for the verdict, and is filed then only if the
-// lead it leaves is still HIGH (settleJudgedLead), NOT_JUDGED at the deadline
-// included.
+// While a text model is still to judge the lead (PENDING) nothing is filed: the
+// callback waits for the verdict, and the lead it leaves decides
+// (settleJudgedLead), NOT_JUDGED at the deadline included.
 func leadSideEffects(ctx context.Context, q *queries.Queries, att queries.CampaignAttempt, cam campaign.Campaign, lead campaign.LeadIntent) error {
-	if lead == campaign.LeadHigh && campaign.LeadVerdict(deref(att.LeadVerdict)) == campaign.VerdictPending {
-		return nil
-	}
-	switch lead {
-	case campaign.LeadDoNotCall:
+	switch {
+	case lead == campaign.LeadDoNotCall:
 		callID := att.CallID
 		if _, err := q.InsertDNCNumber(ctx, queries.InsertDNCNumberParams{
 			NumberE164: att.NumberE164, Source: DNCSourceConversation, CallID: &callID,
 		}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("file do-not-call: %w", err)
 		}
-	case campaign.LeadHigh:
+	case slices.Contains(cam.CallbackLeadIntents, lead):
+		if campaign.LeadVerdict(deref(att.LeadVerdict)) == campaign.VerdictPending {
+			return nil
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return err
@@ -518,6 +519,7 @@ func leadSideEffects(ctx context.Context, q *queries.Queries, att queries.Campai
 		if _, err := q.InsertCallbackForCall(ctx, queries.InsertCallbackForCallParams{
 			ID: id, CallID: att.CallID, QueueID: cam.FollowUpQueueID,
 			PhoneNumber: att.NumberE164, Message: deref(att.LeadNotes),
+			LeadIntent: textPtr(string(lead)),
 		}); err != nil {
 			return fmt.Errorf("file callback: %w", err)
 		}

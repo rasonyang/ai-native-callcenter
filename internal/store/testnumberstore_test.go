@@ -167,25 +167,29 @@ func TestMigrationAddsTheTestNumberFlagToExistingAttempts(t *testing.T) {
 	if err := goose.UpToContext(ctx, db, "migrations", 47); err != nil {
 		t.Fatal(err)
 	}
-	st, err := Open(ctx, dsn, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	didID, _ := seedDID(t, st, "95099", false)
-	c, err := st.Campaigns().Create(ctx, newCampaign(didID, "old"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// By SQL: the store writes the schema of today, not that of 47.
+	didID, campaignID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	ct := contactsFor("40", 1)
-	if _, err := st.Campaigns().ImportContacts(ctx, c.ID, ct); err != nil {
-		t.Fatal(err)
+	for _, seed := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO dids (id, number, language, allow_inbound, allow_outbound) VALUES ($1, '95099', 'en', false, true)`,
+			[]any{didID}},
+		{`INSERT INTO campaigns (id, name, did_id, status, time_zone, calling_window, max_concurrent, ring_timeout_sec, retry_policy)
+		  VALUES ($1, 'old', $2, 'DRAFT', 'UTC', '{}', 1, 30, '{}')`, []any{campaignID, didID}},
+		{`INSERT INTO campaign_contacts (id, campaign_id, number_e164, number_raw) VALUES ($1, $2, $3, $3)`,
+			[]any{ct[0].ID, campaignID, ct[0].Number}},
+	} {
+		if _, err := db.ExecContext(ctx, seed.sql, seed.args...); err != nil {
+			t.Fatalf("a campaign before the migration: %v", err)
+		}
 	}
 	callID := uuid.Must(uuid.NewV7())
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO campaign_attempts (id, campaign_id, campaign_contact_id, number_e164, call_id, leg_id, started_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, now())`,
-		uuid.New(), c.ID, ct[0].ID, ct[0].Number, callID, uuid.New()); err != nil {
+		uuid.New(), campaignID, ct[0].ID, ct[0].Number, callID, uuid.New()); err != nil {
 		t.Fatalf("an attempt before the migration: %v", err)
 	}
 

@@ -130,7 +130,7 @@ func (r LeadJudgeRule) IsOwed(declared LeadIntent, billSec int) bool {
 // CONFIRMED keeps it; UNDECIDED lowers HIGH to MEDIUM; REFUSED, MACHINE and
 // NO_EVIDENCE leave the call with no lead (NONE); NOT_JUDGED, and a judgement
 // still PENDING, keep it. For any other declared lead (NONE, LOW) CONFIRMED
-// makes it MEDIUM (the judge never creates HIGH, which files a callback) and
+// makes it MEDIUM (the judge never creates HIGH, which stays the flow's) and
 // every other verdict leaves it as declared; DO_NOT_CALL is never changed.
 func LeadAfterVerdict(declared LeadIntent, v LeadVerdict) LeadIntent {
 	if !IsLeadJudgeable(declared) {

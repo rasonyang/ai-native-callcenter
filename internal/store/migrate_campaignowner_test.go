@@ -62,6 +62,10 @@ func TestMigrationLeavesExistingCampaignsWithNoOwner(t *testing.T) {
 		}
 	}
 
+	// The store reads the schema of today, which has columns later than 57.
+	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
+		t.Fatalf("migrating to the latest failed: %v", err)
+	}
 	st, err := Open(ctx, dsn, 4)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
