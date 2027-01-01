@@ -1381,8 +1381,11 @@ The model judges; code records.
   lead without moving the call. From then on, and when a terminal phase that declares `NONE` or
   `LOW` is entered after it, `DO_NOT_CALL` stays; before the closing the last lead wins as above.
   The side effects need nothing of their own: they read the final lead, so a `HIGH` that becomes
-  `DO_NOT_CALL` files no callback. What the model does not report before the hangup, and what is
-  said in the last 1.5 s of the closing line, is not recorded (`docs/design/02-ai-voice.md` §6).
+  `DO_NOT_CALL` files no callback. A request that begins in the last 1.5 s of the closing line is
+  heard out and counts too (#1245): the call ends after the answer to it, or, when the customer
+  asked for nothing of the kind, with nothing more said. What the model does not report before the
+  hangup, and words the engine reports only after the line has been heard to its end, are not
+  recorded (`docs/design/02-ai-voice.md` §6).
 - **Copied to the contact** when the attempt finishes (latest wins). A call that recorded no lead,
   by `record_lead` or by a phase, leaves `lead_intent` NULL, which is not the same as `NONE`.
 - **Human follow-up** is the existing claim / complete / release flow plus click-to-dial. Phase 1

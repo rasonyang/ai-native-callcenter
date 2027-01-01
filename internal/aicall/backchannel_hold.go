@@ -883,7 +883,9 @@ func (s *Session) judgeCut(event provider.Event) (replayCut *openCut, isAckCut b
 			"unplayedMs", cut.event.Unplayed.Milliseconds(), "finalClauseMs", finalClause.Milliseconds())
 	}
 	if s.cfg.OnCutAcknowledged != nil {
-		s.cfg.OnCutAcknowledged(cut.event)
+		acknowledged := cut.event
+		acknowledged.ackTurn = s.callerTurnOfFinal(event.ItemID)
+		s.cfg.OnCutAcknowledged(acknowledged)
 	}
 	if isOpeningUnheard {
 		return cut, false

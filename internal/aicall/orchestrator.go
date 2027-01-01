@@ -897,6 +897,7 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 					// (#1186).
 					recorder.sayAt(store.SpeakerCustomer, event.Text, event.SpokenAt)
 					guard.onBackchannel()
+					actions.onSpeechDeclined()
 					o.onAssistantRecognised(ctx, event.assistantShape, &assistant, session, runtime,
 						actions, log)
 				} else if event.IsFinal {
@@ -1032,6 +1033,12 @@ func (o *Orchestrator) drive(ctx context.Context, session *Session,
 				if actions.isSettlingHandover() {
 					// The caller was told they are being put through and
 					// hears nothing until the switch settles it.
+					continue
+				}
+				if actions.isTailCutNow() {
+					// The customer spoke over the last of the closing line:
+					// nothing is asked for, and the ending's cap bounds the
+					// wait (#1245).
 					continue
 				}
 				if isLimitWaiting {
@@ -1451,6 +1458,9 @@ func (o *Orchestrator) answerToolCall(ctx context.Context, event Event, batch *t
 			// Counted, never acted on: the hangup runs as it would anyway.
 			guard.wordless.onHangupPassed(flow.ParseHangupReason(event.ToolArgs), event.Turn, node)
 		}
+	}
+	if event.ToolName != flow.ToolHangup && !flow.IsToolOutputOK(output) {
+		actions.onToolRefused(event.Turn)
 	}
 	if didDispatch && wasAllowed && (flow.IsToolOutputOK(output) || moved != "") {
 		batch.hasToolProgress = true
