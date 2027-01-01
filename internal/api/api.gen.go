@@ -4523,7 +4523,7 @@ type GetReportDailyParams struct {
 
 // GetMyDayParams defines parameters for GetMyDay.
 type GetMyDayParams struct {
-	// From RFC 3339 window start; defaults to local midnight.
+	// From RFC 3339 window start; defaults to today's first instant in the deployment's time zone (AICC_TIME_ZONE).
 	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
 
 	// To RFC 3339 window end; defaults to now.
