@@ -6,6 +6,7 @@ import { KpiCard } from '@/components/kpi-card'
 import { PageHeader } from '@/components/page-header'
 import { Select } from '@/components/record-dialog'
 import { DataTable, TBody, THead, TableMessage, Td, Th, Tr } from '@/components/table'
+import { Button } from '@/components/ui/button'
 import { describeError } from '@/lib/errors'
 import { requireRole } from '@/lib/guards'
 import { useQueues } from '@/lib/catalog'
@@ -142,6 +143,18 @@ function ReportsPage() {
           </THead>
           <TBody>
             {daily.isPending && <TableMessage colSpan={5}>{t('common.loading')}</TableMessage>}
+            {/* The period menu waits for this report's zone, so its failure must
+                show and be recoverable here. */}
+            {daily.isError && (
+              <TableMessage colSpan={5}>
+                <span className="flex items-center justify-between gap-4">
+                  {describeError(daily.error, t)}
+                  <Button variant="outline" size="sm" disabled={daily.isFetching} onClick={() => void daily.refetch()}>
+                    {t('routeError.retry')}
+                  </Button>
+                </span>
+              </TableMessage>
+            )}
             {daily.data?.items.length === 0 && (
               <TableMessage colSpan={5}>{t('reports.noCalls')}</TableMessage>
             )}

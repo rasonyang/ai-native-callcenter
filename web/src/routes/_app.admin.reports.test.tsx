@@ -43,13 +43,14 @@ afterAll(() => {
   else process.env.TZ = ownZone
 })
 
-function backend(timeZone: string) {
+function backend(timeZone: string, isDailyDown: () => boolean = () => false) {
   const api = installBackend({
     handle: ({ path, method }) => {
       const [route, search] = path.split('?')
       if (route === '/queues') return { items: [] }
       if (method !== 'GET' || !route.startsWith('/reports/')) return undefined
       if (route === '/reports/daily') {
+        if (isDailyDown()) throw new TypeError('no answer')
         return { timeZone, items: search ? [row('2026-12-30', 5), row('2026-12-31', 2)] : [row('2026-12-31', 2)] }
       }
       if (route === '/reports/queues') return { items: [] }
@@ -99,4 +100,38 @@ describe.each(['America/Los_Angeles', 'UTC', 'Pacific/Auckland'])('the reports i
     expect(await screen.findByText('Dec 30 | Dec 31')).toBeInTheDocument()
     expect(asked('/reports/daily')).toEqual([{}, SEVEN_DAYS['Asia/Shanghai']])
   })
+})
+
+// A name the server's zone database has and an older browser's has not.
+describe('the reports in a browser that does not know the zone', () => {
+  const sevenDaysOfUtc = { from: '2026-12-24T00:00:00Z', to: '2026-12-31T00:00:00Z' }
+
+  it('draws the volume trend over days of UTC', async () => {
+    const { asked } = backend('Not/AZone')
+    renderWithProviders(<VolumeTrend days={7} />)
+    expect(await screen.findByText('Dec 30 | Dec 31')).toBeInTheDocument()
+    expect(asked('/reports/daily')).toEqual([{}, sevenDaysOfUtc])
+  })
+
+  it('asks the Reports page for days of UTC', async () => {
+    const { asked } = backend('Not/AZone')
+    const { user } = renderWithProviders(<ReportsPage />)
+    await screen.findByRole('cell', { name: 'Thu, Dec 31' })
+    await user.selectOptions(screen.getByRole('combobox'), '7d')
+    expect(await screen.findByRole('cell', { name: 'Wed, Dec 30' })).toBeInTheDocument()
+    expect(asked('/reports/overview')).toEqual([{}, sevenDaysOfUtc])
+  })
+})
+
+it('says that the daily report failed, and a retry frees the period menu', async () => {
+  let isDown = true
+  backend('Asia/Shanghai', () => isDown)
+  const { user } = renderWithProviders(<ReportsPage />)
+  const retry = await screen.findByRole('button', { name: 'Try again' }, { timeout: 5000 })
+  expect(screen.getByRole('combobox')).toBeDisabled()
+  isDown = false
+  await user.click(retry)
+  expect(await screen.findByRole('cell', { name: 'Thu, Dec 31' })).toBeInTheDocument()
+  expect(screen.getByRole('combobox')).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
 })
