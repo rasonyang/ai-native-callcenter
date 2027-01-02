@@ -134,6 +134,21 @@ func (r *Registry) BotSessionRuns(callID uuid.UUID) (ended func()) {
 	}
 }
 
+// BotSessionOpened says which flow a bot session runs, on the leg with that SIP
+// Call-ID. The returned func says that its conversation has started.
+func (r *Registry) BotSessionOpened(callID uuid.UUID, sipCallID string, flowID *uuid.UUID, flowSlug string) (started func()) {
+	put := func(isStarted bool) {
+		_ = r.Do(callID, func(call *Call) {
+			if call.BotSessions == nil {
+				call.BotSessions = map[string]BotSession{}
+			}
+			call.BotSessions[sipCallID] = BotSession{FlowID: flowID, FlowSlug: flowSlug, IsStarted: isStarted}
+		})
+	}
+	put(false)
+	return func() { put(true) }
+}
+
 // botSessionsOver is closed once no bot session runs on the call; nil when none
 // does.
 func (r *Registry) botSessionsOver(callID uuid.UUID) <-chan struct{} {
@@ -603,6 +618,7 @@ func (a *actor) applySwitchEvent(ev SwitchEvent) {
 
 	switch ev.Kind {
 	case KindChannelAnswer:
+		party.SIPCallID = ev.SIPCallID
 		// A leg answering is a billing fact, not a conversation. An
 		// auto-answer phone picks up in front of nobody, a leg whose codec
 		// cannot meet the caller's returns a clean 200 with no media at all,

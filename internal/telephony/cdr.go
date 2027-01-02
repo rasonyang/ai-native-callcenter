@@ -379,7 +379,7 @@ func answeredSides(snap Snapshot) (bot, human bool) {
 			bot = true
 		}
 	}
-	return bot, primaryAgentFromSnapshot(snap, snap.Bot.Sec) != nil
+	return bot, primaryAgentFromSnapshot(snap) != nil
 }
 
 // primaryAgentFromSnapshot is the rule for cdrs.primary_agent_id: an agent leg
@@ -389,7 +389,7 @@ func answeredSides(snap Snapshot) (bot, human bool) {
 // still the primary. An agent leg that answered without a bridge reached
 // nobody — an auto-answer phone in front of nobody, or a caller gone before
 // the bridge — and is neither a primary nor a person on the call.
-func primaryAgentFromSnapshot(snap Snapshot, botSec int) *uuid.UUID {
+func primaryAgentFromSnapshot(snap Snapshot) *uuid.UUID {
 	originator, agentLegs := split(snap)
 	placed := isAgentPlaced(originator)
 	talking := talkingLegs(snap, agentLegs, placed, dialledLegs(snap))
@@ -404,7 +404,7 @@ func primaryAgentFromSnapshot(snap Snapshot, botSec int) *uuid.UUID {
 	}
 	if placed && originator != nil &&
 		len(agentLegs) == 0 && len(queueStays(snap)) == 0 &&
-		botJoined(snap, botSec) {
+		len(botStays(snap, snap.CreatedAt)) > 0 {
 		return originator.AgentID
 	}
 	return nil
@@ -440,20 +440,19 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	}
 	cdr.TotalSec = int(cdr.EndedAt.Sub(cdr.StartedAt).Seconds())
 
-	// How long the caller was actually with the bot is the bot leg's own
-	// bridge, which ends when they are transferred away — after the closing
-	// sentence has finished playing.
-	//
-	// Only a stamped figure is compared. An agent who hangs up on a bot they
-	// dialled leaves it no moment to stamp one, and a 0 against the bridge
-	// warned on every such call with nothing wrong.
-	if bot := botLeg(snap); bot != nil {
-		if bridged := BridgedSec([]*PartySnapshot{bot}, cdr.EndedAt); bridged > 0 {
-			if drift := bridged - cdr.BotSec; snap.Bot.IsStamped && (drift > 2 || drift < -2) {
-				a.log.Warn("the bot's stamped duration disagrees with its bridge",
-					"callId", snap.CallID, "stampedSec", cdr.BotSec, "bridgedSec", bridged)
-			}
-			cdr.BotSec = bridged
+	// Only a stamped figure is compared, and only with the one bot it can be
+	// about. An agent who hangs up on a bot they dialled leaves it no moment to
+	// stamp one, and a 0 against the bridge warned on every such call with
+	// nothing wrong.
+	bots := botStays(snap, cdr.EndedAt)
+	if len(bots) > 0 {
+		cdr.FlowID, cdr.BotSec = bots[0].flowID, 0
+		for _, bot := range bots {
+			cdr.BotSec += bot.sec
+		}
+		if drift := cdr.BotSec - snap.Bot.Sec; len(bots) == 1 && snap.Bot.IsStamped && (drift > 2 || drift < -2) {
+			a.log.Warn("the bot's stamped duration disagrees with its bridge",
+				"callId", snap.CallID, "stampedSec", snap.Bot.Sec, "bridgedSec", cdr.BotSec)
 		}
 	}
 
@@ -500,11 +499,12 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	}
 
 	// A bot leg that answered and never started its session (hasBotNeverStarted)
-	// stamped no flow, so the row takes the DID's, enabled or not. The start
+	// stamped no flow, so the row takes the DID's, enabled or not. So it does
+	// when a later bot did start: the row's flow is the first one's. The start
 	// failed unless the caller left first.
 	botNeverStarted := hasBotNeverStarted(snap, originator)
 	botStartFailed := botNeverStarted && (a.registry == nil || !a.registry.hasCallerLeft(snap.CallID))
-	if botNeverStarted && cdr.FlowID == nil && snap.Bot.DID != "" {
+	if (botNeverStarted || len(bots) > 1) && cdr.FlowID == nil && snap.Bot.DID != "" {
 		if dir, ok := a.queues.(FlowDirectory); ok {
 			if id, err := dir.FlowIDByDID(ctx, snap.Bot.DID); err != nil {
 				a.log.Warn("could not look up the flow of a bot that never started",
@@ -601,8 +601,8 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	// Any stay will do: a caller who joined a queue at any point was waiting
 	// for a person from then on.
 	soughtAPerson := len(agentLegs) > 0 || len(stays) > 0
-	metBot := botJoined(snap, cdr.BotSec)
-	cdr.PrimaryAgentID = primaryAgentFromSnapshot(snap, cdr.BotSec)
+	metBot := len(bots) > 0
+	cdr.PrimaryAgentID = primaryAgentFromSnapshot(snap)
 
 	switch {
 	case !firstBridge.IsZero():
@@ -671,10 +671,10 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	}
 
 	if placed {
-		cdr.Legs = buildLegs(snap, stays, originator, append(slices.Clone(agentLegs), dialled...), cdr.BotSec,
+		cdr.Legs = buildLegs(snap, stays, originator, append(slices.Clone(agentLegs), dialled...), bots,
 			placerIsAHop(dialled, metBot, handedOver), cdr.EndedAt)
 	} else {
-		cdr.Legs = buildLegs(snap, stays, originator, agentLegs, cdr.BotSec, false, cdr.EndedAt)
+		cdr.Legs = buildLegs(snap, stays, originator, agentLegs, bots, false, cdr.EndedAt)
 	}
 	if cdr.Legs == nil && originator != nil {
 		// Whether anybody answered is the status's answer, not the
@@ -776,9 +776,17 @@ func botLeg(snap Snapshot) *PartySnapshot {
 	return nil
 }
 
-// botJoined reports whether the bot was on the call: its leg answered, it has
-// time on the call, or it handed the call on, which it can only do from a
-// conversation. botSec is the reconciled figure (assemble).
+// botStay is one bot's time on the call: a BOT hop of the journey.
+type botStay struct {
+	flowID   *uuid.UUID
+	flowSlug string
+	sec      int
+	joined   time.Time
+}
+
+// botStays is every bot that joined the call, in the order the caller met them:
+// its leg answered, it has time on the call, or it handed the call on, which it
+// can only do from a conversation.
 //
 // A bot leg the switch dialled is not enough. On an AI outbound call the
 // customer can hang up between the uuid_transfer that creates the bot's leg
@@ -787,11 +795,50 @@ func botLeg(snap Snapshot) *PartySnapshot {
 // out as a 0 s BOT hop with no trunk and the second as an answered call. Nor
 // is a known flow: the outbound originator stamps the DID's flow on the
 // customer leg from its first moment (#313).
-func botJoined(snap Snapshot, botSec int) bool {
-	if bot := botLeg(snap); bot != nil && bot.AnsweredAt != nil {
-		return true
+//
+// How long the caller was actually with a bot is its leg's own bridge, which
+// ends when they are transferred away — after the closing sentence has finished
+// playing. The bot's stamps stand in for what its leg does not say, while there
+// is one bot they can be about. A second bot writes its own over them, so with
+// two each leg has its own session instead (Call.BotSessions), and a later bot
+// whose conversation never started is no hop (#1185).
+func botStays(snap Snapshot, end time.Time) []botStay {
+	var legs []*PartySnapshot
+	for i := range snap.Parties {
+		if p := &snap.Parties[i]; p.IsBotLeg && p.AnsweredAt != nil {
+			legs = append(legs, p)
+		}
 	}
-	return botSec > 0 || snap.Bot.HandedOver()
+	stampedStay := func(bot BotShare) botStay {
+		return botStay{flowID: bot.FlowID, flowSlug: bot.FlowSlug, sec: bot.Sec, joined: snap.CreatedAt}
+	}
+	var stays []botStay
+	if snap.EarlierBot.HandedOver() {
+		stays = append(stays, stampedStay(snap.EarlierBot))
+	} else if len(legs) < 2 {
+		stay, bot := stampedStay(snap.Bot), botLeg(snap)
+		if len(legs) == 1 {
+			bot = legs[0]
+		}
+		if bot != nil {
+			stay.joined = joinedAt(snap, bot)
+			if bridged := BridgedSec([]*PartySnapshot{bot}, end); bridged > 0 {
+				stay.sec = bridged
+			}
+		}
+		if len(legs) == 0 && stay.sec == 0 && !snap.Bot.HandedOver() {
+			return nil
+		}
+		return []botStay{stay}
+	}
+	for _, leg := range legs {
+		if len(stays) > 0 && !leg.BotSession.IsStarted {
+			continue
+		}
+		stays = append(stays, botStay{flowID: leg.BotSession.FlowID, flowSlug: leg.BotSession.FlowSlug,
+			sec: BridgedSec([]*PartySnapshot{leg}, end), joined: joinedAt(snap, leg)})
+	}
+	return stays
 }
 
 // checkDurations says so when the row's own numbers cannot all be true.
@@ -897,13 +944,23 @@ func billedLeg(snap Snapshot, originator *PartySnapshot, dialled []*PartySnapsho
 // of them and says nothing about the person being reached.
 //
 // The bot's leg is deliberately absent. Its bridge is the caller's time with
-// the bot, accounted for as the bot's share, and an agent's leg is never
-// bridged to it.
+// the bot, accounted for as the bot's share. An agent's leg is never bridged to
+// it; a dialled one is when its customer went on to a bot (#1185).
 func talkingLegs(snap Snapshot, agentLegs []*PartySnapshot, isAgentPlaced bool, dialled []*PartySnapshot) []*PartySnapshot {
 	if !isAgentPlaced {
 		return agentLegs
 	}
-	return append(slices.Clone(agentLegs), dialled...)
+	legs := slices.Clone(agentLegs)
+	for _, p := range dialled {
+		leg := *p
+		leg.Bridges = slices.DeleteFunc(slices.Clone(p.Bridges), func(b BridgeSpan) bool {
+			return slices.ContainsFunc(snap.Parties, func(other PartySnapshot) bool {
+				return other.IsBotLeg && other.ChannelID == b.OtherChannelID
+			})
+		})
+		legs = append(legs, &leg)
+	}
+	return legs
 }
 
 // firstBridgedLeg is the leg that first carried a conversation, which is the
@@ -1351,17 +1408,16 @@ func joinedAt(snap Snapshot, p *PartySnapshot) time.Time {
 }
 
 // buildLegs writes the journey for the detail view, in the order its legs
-// joined the conversation. botSec is the reconciled figure rather than the raw
-// stamp, so the journey and the row's own bot_sec cannot disagree with each
-// other. withPlacer adds the hop of the agent who placed the call
-// (placerIsAHop).
+// joined the conversation. bots are the ones the row's own bot_sec is the sum
+// of, so the two cannot disagree with each other. withPlacer adds the hop of
+// the agent who placed the call (placerIsAHop).
 //
 // In order of time, not of kind (#267).
 //
 // One QUEUE leg per stay (#283), each with its own wait and its own cancel
 // reason: a caller answered in one queue and transferred to another passed
 // through both, and the journey says so.
-func buildLegs(snap Snapshot, stays []QueueFacts, originator *PartySnapshot, parties []*PartySnapshot, botSec int, withPlacer bool, end time.Time) []store.Leg {
+func buildLegs(snap Snapshot, stays []QueueFacts, originator *PartySnapshot, parties []*PartySnapshot, bots []botStay, withPlacer bool, end time.Time) []store.Leg {
 	type hop struct {
 		leg    store.Leg
 		joined time.Time
@@ -1371,18 +1427,14 @@ func buildLegs(snap Snapshot, stays []QueueFacts, originator *PartySnapshot, par
 		// The call is theirs from its first moment: they placed it.
 		hops = append(hops, hop{placerLeg(originator, end), snap.CreatedAt})
 	}
-	if botJoined(snap, botSec) {
+	for _, bot := range bots {
 		// Labelled with the flow, as the bot labels the row it writes itself.
 		//
-		// Only a bot that joined is a hop (botJoined): neither the flow the
+		// Only a bot that joined is a hop (botStays): neither the flow the
 		// call was placed for nor a bot leg nobody answered says the journey
 		// reached it, and either would give an answered call that never did a
 		// BOT hop of 0 s and no trunk.
-		joined := snap.CreatedAt
-		if bot := botLeg(snap); bot != nil {
-			joined = joinedAt(snap, bot)
-		}
-		hops = append(hops, hop{store.Leg{Kind: "BOT", Label: snap.Bot.FlowSlug, DurationSec: botSec}, joined})
+		hops = append(hops, hop{store.Leg{Kind: "BOT", Label: bot.flowSlug, DurationSec: bot.sec}, bot.joined})
 	}
 	for _, stay := range stays {
 		leg := store.Leg{Kind: "QUEUE", Label: stay.Name, DurationSec: stayWaitSec(stay)}
@@ -1478,7 +1530,7 @@ func journeyHop(snap Snapshot, p *PartySnapshot) (kind, label string) {
 // everywhere else (placerLeg).
 //
 // A bot that was meant to take the call and never joined is not a hop, because
-// it did not happen: BOT means the journey reached the bot (botJoined), and the
+// it did not happen: BOT means the journey reached the bot (botStays), and the
 // reader is told what was intended instead by flow_id, which the outbound
 // originator stamps on the customer leg from its first moment, and why the call
 // ended by hangupCause (BOT_BRIDGE_UNCONFIRMED, OVERFLOW). A 0 s BOT hop would

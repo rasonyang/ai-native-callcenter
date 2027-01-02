@@ -632,6 +632,7 @@ func (c *Coordinator) adoptQueuedCaller(ctx context.Context, member QueueMember)
 
 	_ = c.registry.Do(parsed, func(call *Call) {
 		call.Bot.Merge(bot)
+		call.EarlierBot = bot
 		party := call.AddParty(member.ChannelID, number, startedAt)
 		// The answer is a billing fact and it is all this restores — a caller
 		// waiting in a queue is talking to nobody, so the party stays where

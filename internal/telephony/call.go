@@ -249,6 +249,9 @@ type Party struct {
 	ReleaseCause string
 	// IsBotLeg marks the leg the switch dialed towards the AI gateway.
 	IsBotLeg bool
+	// SIPCallID is the SIP Call-ID of this leg's dialog, by which a bot leg
+	// finds its session (Call.BotSessions).
+	SIPCallID string
 	// Bridges are the stretches during which this leg had two-way media with
 	// another. A leg can have several: the caller is bridged to the bot, then
 	// to the agent who takes the call over, then to whoever that agent
@@ -365,6 +368,14 @@ type Call struct {
 	// Bot is the AI leg's share of the story, captured from the caller's
 	// channel when that leg hangs up.
 	Bot BotShare
+	// BotSessions are the sessions the bot said it opened on this call, by the
+	// SIP Call-ID of their legs. Bot has one flow and one duration for the whole
+	// call, which are not enough when the caller met two bots (#1185).
+	BotSessions map[string]BotSession
+	// EarlierBot is the share of a bot that handed the caller on before this
+	// process adopted the call: it never saw that bot's leg, and a bot the
+	// caller meets later stamps the same variables.
+	EarlierBot BotShare
 	// IsAI marks a call the bot serves or is about to (isAILeg). It stays when
 	// the bot has left: it says what the call is, not who is on it now.
 	IsAI bool
@@ -386,6 +397,15 @@ type Call struct {
 	// channel (transfer.go). Never on the wire: a client learns the outcome
 	// from the events the transfer causes.
 	transfers map[string]transferClaim
+}
+
+// BotSession is what one bot session says of itself.
+type BotSession struct {
+	FlowID   *uuid.UUID
+	FlowSlug string
+	// IsStarted records that the conversation began; a session that failed
+	// before it stays false.
+	IsStarted bool
 }
 
 // QueueFacts is one passage through a queue: from joining it to leaving it.
@@ -1018,6 +1038,8 @@ type Snapshot struct {
 	Queue      QueueFacts   `json:"queue,omitzero"`
 	QueueStays []QueueFacts `json:"-"`
 	Bot        BotShare     `json:"-"`
+	// EarlierBot: see Call.EarlierBot.
+	EarlierBot BotShare `json:"-"`
 	// Involved: see Call.Involved.
 	Involved events.Involved `json:"-"`
 	// IsBotAbandoned: see Call.IsBotAbandoned.
@@ -1048,7 +1070,9 @@ type PartySnapshot struct {
 	AnsweredAt       *time.Time `json:"answeredAt,omitempty"`
 	ReleasedAt       *time.Time `json:"releasedAt,omitempty"`
 	IsBotLeg         bool       `json:"isBotLeg,omitempty"`
-	IsMuted          bool       `json:"isMuted,omitempty"`
+	// BotSession is the session of a bot leg; zero when none was opened on it.
+	BotSession BotSession `json:"-"`
+	IsMuted    bool       `json:"isMuted,omitempty"`
 	// ReleaseCause, Bridges, BilledSec, SIPStatus, EndedBy and RingStartedAt
 	// feed the CDR (hangupCause, talkSec, ringSec, tech) and never go on the
 	// wire: the contract does not declare them on PartySnapshot, and the HTTP
@@ -1078,6 +1102,7 @@ func (c *Call) Snapshot() Snapshot {
 		Queue:              c.CurrentQueue(),
 		QueueStays:         slices.Clone(c.QueueStays),
 		Bot:                c.Bot,
+		EarlierBot:         c.EarlierBot,
 		Involved:           c.Involved(),
 		CreatedAt:          c.CreatedAt,
 		IsBotAbandoned:     c.IsBotAbandoned,
@@ -1102,6 +1127,7 @@ func (c *Call) Snapshot() Snapshot {
 			CreatedAt:        p.CreatedAt,
 			ReleaseCause:     p.ReleaseCause,
 			IsBotLeg:         p.IsBotLeg,
+			BotSession:       c.BotSessions[p.SIPCallID],
 			IsMuted:          p.IsMuted,
 			Bridges: slices.DeleteFunc(slices.Clone(p.Bridges),
 				func(b BridgeSpan) bool { return b.AwaitedChannelID != "" }),
