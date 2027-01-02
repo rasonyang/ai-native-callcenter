@@ -94,7 +94,7 @@
       "caller": "13900001114",
       "steps": [
         {"exchange": "Yes, I'm planning to buy one next month.", "expect": {"phase": "greet", "instructionContains": [
-          "call record_interest the moment the caller states it; it needs no confirmation. This also holds when the same answer gives a budget or a time (\"yes, next month\"): call record_interest first, in that same reply, and only then say the budget or the time back"]}},
+          "call record_interest the moment the caller states it; it needs no confirmation. This also holds when the same answer gives a budget or a time (\"yes, next month\"): call record_interest first, in that same reply; once it returns, your next sentence says that budget or time back and asks whether it is right, before any other question"]}},
         {"call": "record_interest", "args": {"value": "high"}, "expect": {"phase": "greet", "slots": {"interest": "high"}}}
       ],
       "expect": {"path": ["greet"]}
@@ -105,7 +105,7 @@
       "caller": "13900001115",
       "steps": [
         {"exchange": "有打算,下个月就买。", "expect": {"phase": "greet", "instructionContains": [
-          "用户一表态就立即调用 record_interest,不用复述确认。同一句话里还说了预算或时间时也一样(“有,下个月买”):就在这次回复里先调用 record_interest,然后再复述预算或时间"]}},
+          "用户一表态就立即调用 record_interest,不用复述确认。同一句话里还说了预算或时间时也一样(“有,下个月买”):就在这次回复里先调用 record_interest;它返回后,下一句先复述刚听到的预算或时间,问对不对,不要先问下一题"]}},
         {"call": "record_interest", "args": {"value": "high"}, "expect": {"phase": "greet", "slots": {"interest": "high"}}}
       ],
       "expect": {"path": ["greet"]}
