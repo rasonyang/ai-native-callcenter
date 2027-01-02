@@ -409,7 +409,11 @@ func callerPrompt(sc Scenario, lang string) string {
 	b.WriteString("- Reply with only the words you say aloud: one or two short, natural spoken sentences. No stage directions.\n")
 	b.WriteString("- Know only the facts above. If asked for something you do not know, say you do not know; never invent numbers.\n")
 	fmt.Fprintf(&b, "- To stay silent this turn, reply exactly %s\n", callerSilence)
-	fmt.Fprintf(&b, "- When the call is over for you (your goal is met, you were transferred, or you gave up), reply exactly %s\n", callerHangup)
+	// A promise is not an outcome: a caller who hangs up on "let me connect
+	// you" or on the bot's last question never lets the flow finish (#1258).
+	b.WriteString("- While the assistant says it is connecting you, looking something up or doing something for you, it is not done yet: stay on the line, say \"okay\" and wait.\n")
+	b.WriteString("- If the assistant asks you anything, \"Is there anything else?\" included, answer it before you hang up.\n")
+	fmt.Fprintf(&b, "- Hang up only when the call is really over: you have said goodbye and been answered, or you give up. Then reply exactly %s and nothing else; do not say goodbye twice.\n", callerHangup)
 	return b.String()
 }
 

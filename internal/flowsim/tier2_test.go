@@ -148,6 +148,59 @@ func TestTier2PromiseCall(t *testing.T) {
 	}
 }
 
+// #1258: a promise is not the end of the call. The caller is told when to stay
+// on the line and when to hang up, in every scenario.
+func TestCallerPromptSaysWhenToHangUp(t *testing.T) {
+	sc := scenarioOf(t, promiseScenario)
+	for _, lang := range []string{flow.LangEN, flow.LangZH} {
+		prompt := callerPrompt(sc, lang)
+		for _, want := range []string{
+			"connecting you, looking something up or doing something for you, it is not done yet: stay on the line",
+			"\"Is there anything else?\" included, answer it before you hang up",
+			"you have said goodbye and been answered, or you give up. Then reply exactly " + callerHangup,
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s: the caller's prompt lacks %q:\n%s", lang, want, prompt)
+			}
+		}
+		for _, gone := range []string{"your goal is met", "you were transferred"} {
+			if strings.Contains(prompt, gone) {
+				t.Errorf("%s: the caller's prompt still ends the call when %q", lang, gone)
+			}
+		}
+	}
+}
+
+// A bot that promises a transfer in words makes it on its next turn, if the
+// caller is still there; a caller who hangs up on the promise ends the run
+// before it.
+func TestTier2ATransferPromisedInWordsNeedsTheCallerToStay(t *testing.T) {
+	sc := scenarioOf(t, `{"name":"promised transfer","lang":"en","caller":"92223333","queues":["support-en"],
+		"callerPersona":{"goal":"ask for a person"},
+		"model":{"phase":"finish_transfer","ending":"transfer_to_agent","transfer":{"queue":"support-en"}}}`)
+	for _, tc := range []struct {
+		name, reply string
+		isPassed    bool
+		botTurns    int
+	}{
+		{"stays", "Okay.", true, 2},
+		{"hangs up", callerHangup, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bot := queue(text("Let me connect you to an agent now."),
+				tool("transfer_to_agent", `{"queue":"support-en","reason":"CALLER_REQUEST","summary":"wants a person"}`))
+			run := RunModel(context.Background(), earlyCollections(t), MockBackends(),
+				ModelConfig{Bot: bot, Caller: queue(text("A person, please."), text(tc.reply)), Runs: 1}, []Scenario{sc})[0].Runs[0]
+			if run.Passed() != tc.isPassed {
+				t.Errorf("passed = %v, want %v: %s\n%s", run.Passed(), tc.isPassed, run.Failure, strings.Join(run.Log, "\n"))
+			}
+			if got := len(bot.requests); got != tc.botTurns {
+				t.Errorf("the bot model was asked %d times, want %d", got, tc.botTurns)
+			}
+		})
+	}
+}
+
 func TestTier2PassRate(t *testing.T) {
 	backend := MockBackends()
 	spec := earlyCollections(t)
