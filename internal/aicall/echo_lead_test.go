@@ -17,8 +17,8 @@ import (
 )
 
 //
-// #1259: words that began with a cut the measurement judged to be the bot's own
-// echo are no answer, so no interest is recorded on them.
+// #1259: words that began over the bot's audio and that the measurement judged to
+// be its own echo are no answer, so no interest is recorded on them.
 //
 
 // echoLeadFlow is leadGuardFlow with a third answer, which moves into a phase
@@ -273,6 +273,32 @@ func TestAYesAfterAnEchoIsRecorded(t *testing.T) {
 	})
 }
 
+// A short question is over before the barge-in guard is, so its echo cuts
+// nothing, comes back whole and is answered by the engine all the same. Only
+// the verdict ECHO refuses it.
+func TestAnEchoInsideTheBargeInGuardIsNoAgreement(t *testing.T) {
+	for _, verdict := range []echoprobe.Verdict{echoprobe.VerdictEcho, echoprobe.VerdictNotEcho, echoprobe.VerdictUnknown} {
+		t.Run(string(verdict), func(t *testing.T) {
+			r := newEchoRig(t, provider.Profile{})
+			r.session.cfg.BargeGuard = time.Hour
+			r.asks(t)
+			r.hears(t, verdict)
+			r.saysInsideTheGuard(t, "u1", "请问您看可以吗？")
+			r.ended()
+			r.leg.play(r.leg.Pending())
+			out := r.agreesNow(t)
+			if verdict != echoprobe.VerdictEcho {
+				r.assertAgreed(t, out)
+				return
+			}
+			r.assertEcho(t, 1, out, askAgain)
+			if r.leg.clears() != 0 {
+				t.Error("the ignored speech cut the bot")
+			}
+		})
+	}
+}
+
 // An echo is no answer at all: unlike words that were not caught, a later
 // response on the same caller turn is refused too, and is the same echo turn
 // to the bound.
@@ -502,5 +528,33 @@ func TestAnEchoHeardOnTheUplinkRefusesTheInterest(t *testing.T) {
 				t.Errorf("interruption line %q is not judged an echo", line)
 			}
 		})
+	}
+}
+
+// Inside the barge-in guard the echo has only just begun to come back: the
+// question has played for 760 ms and returns 400 ms late, after a silence. That
+// is enough for the measurement to know it.
+func TestAnEchoJustBegunIsKnownInsideTheGuard(t *testing.T) {
+	const silent, said = 100, 38
+	bot := append(make([][]byte, silent), scriptedBot(said)...)
+	leg := &tapLeg{fakeLeg: newFakeLeg(media.LawMu)}
+	v := startVirtualPumpWith(t, leg, leg.frames, provider.OpenAIProfile(), func(s *Session) {
+		s.cfg.BargeGuard = time.Hour
+	})
+	awaitTap(t, leg)
+	playScripted(t, v, leg, bot, 0, silent+said, echoOf(bot))
+	// Onto an idle leg, which is what the guard is measured from.
+	v.model.events <- provider.Event{Type: provider.EventTypeResponseStarted}
+	v.model.events <- provider.Event{Type: provider.EventTypeAudioDelta, Audio: make([]byte, media.FrameSamples*8)}
+	waitFor(t, "the bot to be heard", func() bool {
+		v.session.mu.Lock()
+		defer v.session.mu.Unlock()
+		return !v.session.audibleSince.IsZero()
+	})
+	leg.holdFrames(3)
+	v.model.events <- provider.Event{Type: provider.EventTypeSpeechStarted, ItemID: "u1"}
+	awaitBridgeEvent(t, v.session, EventTypeCallerSpeech)
+	if line := floorLine(t, v, ignoredInGuardLine); !strings.Contains(line, `"isEchoLikely":true`) {
+		t.Errorf("the ignored speech %q is not judged an echo", line)
 	}
 }

@@ -62,8 +62,9 @@ type callerTurn struct {
 	// or while a cut opening was owed, before the caller had heard the
 	// opening's final clause (isOverUnheardOpening, noteOpeningCut).
 	isOpeningUnheard bool
-	// isEcho says it began with a cut judged to be the bot's own echo (#1259,
-	// noteProviderEcho, noteEcho): it is no answer to anything.
+	// isEcho says it began with a cut, or with speech the barge-in guard
+	// ignored, judged to be the bot's own echo (#1259, noteProviderEcho,
+	// noteEcho): it is no answer to anything.
 	isEcho bool
 	// afterTurn is the bot turn that was the latest when it began: the one the
 	// caller was answering (value_guard.go).
@@ -249,14 +250,14 @@ func (s *Session) noteCallerStarted(itemID string) {
 		afterTurn: afterTurn, done: make(chan struct{})})
 }
 
-// noteEcho marks an utterance whose speech cut the bot, by the session's own
-// barge-in, as the bot's echo.
+// noteEcho marks an utterance whose speech cut the bot by the session's own
+// barge-in, or was ignored inside its guard, as the bot's echo.
 func (s *Session) noteEcho(itemID string) {
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()
 	t := s.ct.byID(itemID)
 	if t == nil {
-		// A wire with no ids: the speech that cut has just started.
+		// A wire with no ids: the speech has just started.
 		t = s.ct.list[len(s.ct.list)-1]
 	}
 	t.isEcho = true
@@ -281,7 +282,7 @@ func (s *Session) noteProviderEcho(turn int, isCurrent bool) {
 	}
 }
 
-// isEchoTurn reports whether an utterance began with a cut judged an echo.
+// isEchoTurn reports whether an utterance began as an echo (callerTurn.isEcho).
 func (s *Session) isEchoTurn(t *callerTurn) bool {
 	s.ct.mu.Lock()
 	defer s.ct.mu.Unlock()

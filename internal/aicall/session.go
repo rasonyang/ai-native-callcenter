@@ -1768,7 +1768,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 				// As in bargeIn: an engine that cuts by itself reports its cut
 				// here, and an echo it took for the caller is what the
 				// measurement is for. The cut stands whatever it says.
-				args, isEcho = s.withEchoVerdict(args)
+				args, isEcho = s.withEchoVerdict(args, true)
 			}
 			s.log.Info("the provider took the floor back", args...)
 			// A provider with turn detection of its own
@@ -1809,7 +1809,7 @@ func (s *Session) handleModelEvent(event provider.Event) {
 				cut.Turn, cut.Played = flush.earlier.turn, flush.earlier.played
 				cut.IsGenerating = !flush.earlier.isComplete
 				args, isEcho := s.withEchoVerdict([]any{
-					"reason", string(event.InterruptedBy), "playedMs", cut.Played.Milliseconds()})
+					"reason", string(event.InterruptedBy), "playedMs", cut.Played.Milliseconds()}, true)
 				s.log.Info("the provider took the floor back", args...)
 				if isEcho {
 					s.noteProviderEcho(cut.Turn, isCurrent)
@@ -1952,7 +1952,8 @@ func (s *Session) handleModelEvent(event provider.Event) {
 // done by anyone else. About two frames are already in flight, so the caller
 // hears silence within roughly forty milliseconds.
 //
-// It reports whether the speech that cut was judged to be the bot's own echo.
+// It reports whether the speech that cut, or that the guard ignored, was judged
+// to be the bot's own echo.
 func (s *Session) bargeIn(reason provider.InterruptReason) (isEcho bool) {
 	return s.cutIn(reason, true)
 }
@@ -2002,10 +2003,14 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) (isEcho
 			// Info, not Debug: a swallowed interruption is invisible from the
 			// outside, and the call log has to be able to tell it from speech
 			// that was never detected.
-			s.log.Info("ignored speech detected inside the barge-in guard",
+			//
+			// The engine still writes the speech down and may answer it, so
+			// whether it was the bot's own echo is asked here too (#1259).
+			args, isEcho := s.withEchoVerdict([]any{
 				"speakingForMs", audibleFor.Milliseconds(),
-				"guardMs", guard.Milliseconds())
-			return false
+				"guardMs", guard.Milliseconds()}, false)
+			s.log.Info("ignored speech detected inside the barge-in guard", args...)
+			return isEcho
 		}
 	}
 
@@ -2059,7 +2064,7 @@ func (s *Session) cutIn(reason provider.InterruptReason, isGuarded bool) (isEcho
 	if reason == provider.InterruptReasonSpeech {
 		// Whether what the detector heard is the bot's own voice returning
 		// changes nothing about the cut.
-		args, isEcho = s.withEchoVerdict(args)
+		args, isEcho = s.withEchoVerdict(args, true)
 	}
 	s.log.Info("the caller took the floor back", args...)
 	obs.RecordBotInterruption(string(reason))

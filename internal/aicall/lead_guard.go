@@ -62,11 +62,13 @@ import (
 //   - The bot's own echo (#1259). When the caller turn the call answers began
 //     with a cut the measurement judged ECHO (echo.go, callerTurn.isEcho), the
 //     engine heard the bot and not the customer, and what it wrote down is no
-//     answer. The call is refused every time on that turn, a later response's
+//     answer. So did speech the barge-in guard ignored and the measurement
+//     judged ECHO: it cut nothing, and the engine answers it all the same (a
+//     short question comes back whole). The call is refused every time on that turn, a later response's
 //     too, and over an ending under way as a refusal is. A, a refusal and a
 //     machine's mark, where it refuses, keep their own verdicts, so B's wait
-//     comes first. A cut judged NOT_ECHO or with no verdict, and words that cut
-//     nothing, are judged as before. On a loudspeaker the question asked again
+//     comes first. Speech judged NOT_ECHO or with no verdict, and words
+//     begun when nothing was playing, are judged as before. On a loudspeaker the question asked again
 //     is cut by its echo again, so the model is asked to repeat it on the first
 //     maxEchoQuestions such turns of a call only, and from then on to close the
 //     call politely (Runtime.RefuseAsEcho). The cost: a caller who begins a
@@ -151,7 +153,7 @@ const (
 	// refused every time, except over an ending under way on a call the
 	// assistant-shape rule did not recognise (#743).
 	interestMachine
-	// interestEcho: the caller turn began with the bot's own echo (#1259);
+	// interestEcho: the caller turn began as the bot's own echo (#1259);
 	// refused every time.
 	interestEcho
 )

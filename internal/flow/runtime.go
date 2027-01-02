@@ -792,8 +792,8 @@ func (r *Runtime) RefuseAsUnconfirmed(name string) string {
 
 // RefuseAsEcho is the answer to a tool that would record the customer's
 // interest when the words it answered began with the bot's own voice coming
-// back down the line (#1259): the question was cut and the customer said
-// nothing to it. A refusal as a conversation, ok=0; nothing runs. The model is
+// back down the line (#1259), whether or not it cut the question: the customer
+// said nothing to it. A refusal as a conversation, ok=0; nothing runs. The model is
 // told to ask its question again, with the phase's instruction as the way on;
 // isClosing, once that has been tried as often as the rule allows, tells it to
 // stop asking and close the call politely, with no hint, as in
@@ -802,12 +802,12 @@ func (r *Runtime) RefuseAsUnconfirmed(name string) string {
 // word. It logs nothing.
 func (r *Runtime) RefuseAsEcho(name string, isClosing bool) string {
 	isZH := r.engine.Lang() == LangZH
-	reason := "what was heard was your own voice coming back down the line, not the caller: it cut you off, " +
-		"they have not heard your question to the end and have not answered it, so " + name +
+	reason := "what was heard was your own voice coming back down the line, not the caller: " +
+		"they have not answered your question, so " + name +
 		" was not carried out and no interest was recorded. "
 	if isZH {
-		reason = "刚才听到的是你自己的声音从线路上传了回来,不是来电者在说话:你的话被它打断了,对方没有听完你的问题," +
-			"也没有回答,所以没有执行 " + name + ",也没有记录任何意向。"
+		reason = "刚才听到的是你自己的声音从线路上传了回来,不是来电者在说话:对方还没有回答你的问题," +
+			"所以没有执行 " + name + ",也没有记录任何意向。"
 	}
 	if isClosing {
 		if isZH {
