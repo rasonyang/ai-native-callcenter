@@ -39,9 +39,10 @@ import (
 const maxCallerTurns = 8
 
 // openingCutWindow is how long before a speech start an engine's own cut of the
-// opening may come and still be that speech's. An engine with turn detection of
-// its own (qwen, grok, doubao, gateway) cancels the turn the moment it hears the
-// caller and reports the speech after it, in the same moment.
+// opening, or one judged an echo, may come and still be that speech's. An
+// engine with turn detection of its own (qwen, grok, doubao, gateway) cancels
+// the turn the moment it hears the caller and reports the speech after it, in
+// the same moment.
 const openingCutWindow = time.Second
 
 // callerTurn is one caller utterance as the lead guard knows it. Its fields
@@ -61,6 +62,9 @@ type callerTurn struct {
 	// or while a cut opening was owed, before the caller had heard the
 	// opening's final clause (isOverUnheardOpening, noteOpeningCut).
 	isOpeningUnheard bool
+	// isEcho says it began with a cut judged to be the bot's own echo (#1259,
+	// noteProviderEcho, noteEcho): it is no answer to anything.
+	isEcho bool
 	// afterTurn is the bot turn that was the latest when it began: the one the
 	// caller was answering (value_guard.go).
 	afterTurn int
@@ -85,6 +89,8 @@ type callerTurns struct {
 	// final clause, came with no utterance under way: the speech start that
 	// follows within openingCutWindow began over the unheard opening.
 	openingCutAt time.Time
+	// echoCutAt is the same for an engine's own cut judged an echo.
+	echoCutAt time.Time
 	// machineCategory is the kind of machine that marked the call as answered
 	// by one (obs.Machine*): its wording (machine_wording.go), or the
 	// assistant-shape rule (assistant_shape.go), whichever came first; empty
@@ -236,9 +242,50 @@ func (s *Session) noteCallerStarted(itemID string) {
 		isUnheard = isUnheard || now.Sub(s.ct.openingCutAt) <= openingCutWindow
 		s.ct.openingCutAt = time.Time{}
 	}
+	isEcho := now.Sub(s.ct.echoCutAt) <= openingCutWindow
+	s.ct.echoCutAt = time.Time{}
 	s.ct.seq++
-	s.ct.add(&callerTurn{seq: s.ct.seq, itemID: itemID, isOpeningUnheard: isUnheard, afterTurn: afterTurn,
-		done: make(chan struct{})})
+	s.ct.add(&callerTurn{seq: s.ct.seq, itemID: itemID, isOpeningUnheard: isUnheard, isEcho: isEcho,
+		afterTurn: afterTurn, done: make(chan struct{})})
+}
+
+// noteEcho marks an utterance whose speech cut the bot, by the session's own
+// barge-in, as the bot's echo.
+func (s *Session) noteEcho(itemID string) {
+	s.ct.mu.Lock()
+	defer s.ct.mu.Unlock()
+	t := s.ct.byID(itemID)
+	if t == nil {
+		// A wire with no ids: the speech that cut has just started.
+		t = s.ct.list[len(s.ct.list)-1]
+	}
+	t.isEcho = true
+}
+
+// noteProviderEcho marks the utterance that began with an engine's own cut of
+// turn, judged an echo: the one under way; or, when the engine tells of the cut
+// only once its reply to those words has begun (isCurrent false), the one that
+// reply answers, if it was said over the turn cut; or the next to start
+// (echoCutAt), on an engine that cuts before it reports the speech.
+func (s *Session) noteProviderEcho(turn int, isCurrent bool) {
+	answered := s.callerTurnAnswered()
+	s.ct.mu.Lock()
+	defer s.ct.mu.Unlock()
+	switch n := len(s.ct.list); {
+	case n > 0 && !s.ct.list[n-1].isStopped:
+		s.ct.list[n-1].isEcho = true
+	case !isCurrent && answered != nil && answered.afterTurn == turn:
+		answered.isEcho = true
+	default:
+		s.ct.echoCutAt = time.Now()
+	}
+}
+
+// isEchoTurn reports whether an utterance began with a cut judged an echo.
+func (s *Session) isEchoTurn(t *callerTurn) bool {
+	s.ct.mu.Lock()
+	defer s.ct.mu.Unlock()
+	return t.isEcho
 }
 
 // isOverUnheardOpening reports whether caller speech starting now begins

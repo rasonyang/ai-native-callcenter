@@ -790,6 +790,42 @@ func (r *Runtime) RefuseAsUnconfirmed(name string) string {
 	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
 }
 
+// RefuseAsEcho is the answer to a tool that would record the customer's
+// interest when the words it answered began with the bot's own voice coming
+// back down the line (#1259): the question was cut and the customer said
+// nothing to it. A refusal as a conversation, ok=0; nothing runs. The model is
+// told to ask its question again, with the phase's instruction as the way on;
+// isClosing, once that has been tried as often as the rule allows, tells it to
+// stop asking and close the call politely, with no hint, as in
+// RefuseAsOfferNeverHeard. It does not forbid the tool: words of the customer's
+// own are still an answer. Like RefuseAsAcknowledgement it names no answer
+// word. It logs nothing.
+func (r *Runtime) RefuseAsEcho(name string, isClosing bool) string {
+	isZH := r.engine.Lang() == LangZH
+	reason := "what was heard was your own voice coming back down the line, not the caller: it cut you off, " +
+		"they have not heard your question to the end and have not answered it, so " + name +
+		" was not carried out and no interest was recorded. "
+	if isZH {
+		reason = "刚才听到的是你自己的声音从线路上传了回来,不是来电者在说话:你的话被它打断了,对方没有听完你的问题," +
+			"也没有回答,所以没有执行 " + name + ",也没有记录任何意向。"
+	}
+	if isClosing {
+		if isZH {
+			reason += "这条线路上问题问不清楚,不要再问了。礼貌地感谢对方、道别并结束通话"
+		} else {
+			reason += "The question does not get through on this line, so do not ask it again. " +
+				"Thank them, say goodbye politely and end the call"
+		}
+		return Failed(reason, "").asToolOutput()
+	}
+	if isZH {
+		reason += "请把刚才的问题完整地再问一遍,等对方回答之后再继续"
+	} else {
+		reason += "Ask your question again in full, and wait for their answer to it"
+	}
+	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
+}
+
 // RefuseAsAcknowledgement is the answer to a tool that could move the call when
 // the caller's last words were only an acknowledgement that cut the bot while
 // it was speaking, not an answer to what was asked: a refusal as a

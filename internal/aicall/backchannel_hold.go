@@ -303,7 +303,9 @@ func (s *Session) onSpeechStarted(itemID string) {
 		s.mu.Lock()
 		s.timer.onSpeechStarted()
 		s.mu.Unlock()
-		s.bargeIn(provider.InterruptReasonSpeech)
+		if s.bargeIn(provider.InterruptReasonSpeech) {
+			s.noteEcho(itemID)
+		}
 		// After the barge-in, so a consumer sees the cut before the speech.
 		s.emit(Event{Type: EventTypeCallerSpeech})
 		return
@@ -377,7 +379,9 @@ func (s *Session) takeFloor(u *utterance, isOnStart bool) {
 	s.mu.Lock()
 	s.timer.onSpeechStarted()
 	s.mu.Unlock()
-	s.cutIn(provider.InterruptReasonSpeech, isOnStart)
+	if s.cutIn(provider.InterruptReasonSpeech, isOnStart) {
+		s.noteEcho(u.itemID)
+	}
 	s.emit(Event{Type: EventTypeCallerSpeech})
 
 	s.bc.mu.Lock()

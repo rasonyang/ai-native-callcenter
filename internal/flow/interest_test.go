@@ -215,6 +215,7 @@ func TestTheInterestRefusalsAreConversations(t *testing.T) {
 			"declined":                r.RefuseAsDeclined("classify"),
 			"unconfirmed":             r.RefuseAsUnconfirmed("classify"),
 			"machine":                 r.RefuseAsMachine("classify"),
+			"echo":                    r.RefuseAsEcho("classify", false),
 		} {
 			got := decodeOutput(t, output)
 			if got["ok"] != "0" || !strings.Contains(asString(got["error"]), "classify") ||
@@ -257,6 +258,37 @@ func TestTheRefusalForAnOfferNeverHeardClosesTheCall(t *testing.T) {
 		}
 		if r.Engine().NodeID() != "pitch" {
 			t.Errorf("%s: the refusal moved the call to %q", lang, r.Engine().NodeID())
+		}
+	}
+}
+
+// #1259: once the question has been asked again often enough on a line that
+// returns the bot's voice, the refusal tells the model to stop asking and close
+// the call, with no hint. It does not forbid the tool, and like the refusal
+// that has the question asked again it names no answer word (#635).
+func TestTheLastRefusalForAnEchoClosesTheCall(t *testing.T) {
+	t.Parallel()
+	for lang, want := range map[string][]string{
+		LangEN: {"do not ask it again", "end the call", "no interest was recorded"},
+		LangZH: {"不要再问了", "结束通话", "没有记录任何意向"},
+	} {
+		r, _ := declaredLeadRuntime(t, &fakeActions{}, true, declaredLeadFlow, lang, nil)
+		output := r.RefuseAsEcho("classify", true)
+		got := decodeOutput(t, output)
+		if got["ok"] != "0" || got["hint"] != nil {
+			t.Errorf("%s: %s, want ok 0 and no hint", lang, output)
+		}
+		for _, phrase := range want {
+			if !strings.Contains(asString(got["error"]), phrase) {
+				t.Errorf("%s: %s lacks %q", lang, output, phrase)
+			}
+		}
+		for _, text := range []string{output, r.RefuseAsEcho("classify", false)} {
+			for _, word := range []string{"好的", "可以", "okay", "\"yes"} {
+				if strings.Contains(text, word) {
+					t.Errorf("%s: %s names the answer word %q", lang, text, word)
+				}
+			}
 		}
 	}
 }

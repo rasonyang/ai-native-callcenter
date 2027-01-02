@@ -134,17 +134,19 @@ func (s *Session) finishEchoProbe() {
 
 // withEchoVerdict judges a speech interruption for the echo measurement: it
 // asks whether the last 600 ms of uplink are the bot's own voice coming back,
-// counts the verdict, and adds isEchoLikely to the interruption's log
-// attributes. Measurement only: it changes nothing about the interruption,
-// and both callers run it after the flush and after the provider is told (the
-// waveform correlation is not on a per-frame path). An unknown verdict
+// counts the verdict, adds isEchoLikely to the interruption's log attributes,
+// and reports whether it is an echo. It changes nothing about the
+// interruption: an echo cuts as speech does, and the callers mark the caller
+// utterance that began with it for the lead guard (#1259, noteProviderEcho,
+// noteEcho). Every caller runs it after the flush and after the provider is
+// told (the waveform correlation is not on a per-frame path). An unknown verdict
 // (nothing to judge from, or a weak correlation with no echo delay known) is
 // not "not echo" and adds no isEchoLikely; an unmeasured call (a leg that
 // cannot report what it sends) is neither counted nor annotated.
-func (s *Session) withEchoVerdict(args []any) []any {
+func (s *Session) withEchoVerdict(args []any) (_ []any, isEcho bool) {
 	probe := s.echo.Load()
 	if probe == nil {
-		return args
+		return args, false
 	}
 	j := probe.Judge()
 	obs.RecordSpeechInterruption(string(j.Verdict))
@@ -163,5 +165,5 @@ func (s *Session) withEchoVerdict(args []any) []any {
 			"echoLagMs", j.LagMs,
 			"echoUplinkLevelDb", j.UplinkLevelDb)
 	}
-	return args
+	return args, j.Verdict == echoprobe.VerdictEcho
 }

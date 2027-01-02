@@ -59,6 +59,18 @@ import (
 //     earlier utterance made refuses the call that answers a later "好的", and
 //     one that came after a response's first verdict refuses its later calls.
 //     A and a refusal keep their own verdicts.
+//   - The bot's own echo (#1259). When the caller turn the call answers began
+//     with a cut the measurement judged ECHO (echo.go, callerTurn.isEcho), the
+//     engine heard the bot and not the customer, and what it wrote down is no
+//     answer. The call is refused every time on that turn, a later response's
+//     too, and over an ending under way as a refusal is. A, a refusal and a
+//     machine's mark, where it refuses, keep their own verdicts, so B's wait
+//     comes first. A cut judged NOT_ECHO or with no verdict, and words that cut
+//     nothing, are judged as before. On a loudspeaker the question asked again
+//     is cut by its echo again, so the model is asked to repeat it on the first
+//     maxEchoQuestions such turns of a call only, and from then on to close the
+//     call politely (Runtime.RefuseAsEcho). The cost: a caller who begins a
+//     real yes over a strong echo can be judged an echo and is asked once more.
 //   - The offer (#715), on a flow that declares global.isOfferInOpening only:
 //     its opening line carries what the caller must hear before an interest
 //     can be recorded. While the call's opening, or its replay, has not been
@@ -91,8 +103,8 @@ import (
 //
 // Over an ending already under way (armed, decided by the time limit, a
 // handover settling) or in a terminal phase there is no turn left to confirm
-// in, so words not caught and a machine's mark do not refuse there; a refusal
-// and A still do. One exception (#743, owner decision): a call the
+// in, so words not caught and a machine's mark do not refuse there; a refusal,
+// an echo and A still do. One exception (#743, owner decision): a call the
 // assistant-shape rule recognised (assistant_shape.go) keeps no interest at
 // all, so its mark refuses over an ending under way too, the ending that rule
 // chose included. A call marked by wording alone is judged as before.
@@ -116,6 +128,10 @@ import (
 // the caller utterance it answered. Owner decision, 2026-11-19.
 const leadFinalWait = 1000 * time.Millisecond
 
+// maxEchoQuestions is how many echo turns of a call are answered by asking the
+// question again (#1259).
+const maxEchoQuestions = 2
+
 // interestVerdict is what the lead guard concluded about one guarded call.
 type interestVerdict int
 
@@ -135,6 +151,9 @@ const (
 	// refused every time, except over an ending under way on a call the
 	// assistant-shape rule did not recognise (#743).
 	interestMachine
+	// interestEcho: the caller turn began with the bot's own echo (#1259);
+	// refused every time.
+	interestEcho
 )
 
 // reason is the verdict as the log and the count name it.
@@ -152,6 +171,8 @@ func (v interestVerdict) reason() string {
 		return obs.LeadGuardNoCallerTurn
 	case interestMachine:
 		return obs.LeadGuardMachineWording
+	case interestEcho:
+		return obs.LeadGuardEcho
 	}
 	return obs.LeadGuardWords
 }
@@ -168,6 +189,9 @@ type interestGuard struct {
 	// of a later response on that caller turn runs.
 	unconfirmedSeq, unconfirmedTurn int
 	hasUnconfirmed                  bool
+	// echoSeq is the latest echo turn that refused a call, and echoTurns how
+	// many of them have.
+	echoSeq, echoTurns int
 	// last is the latest decision and the response and caller turn it was
 	// made for: a later guarded call of the same response, on the same caller
 	// turn, gets the same one. isOffer says the offer rule (#715) made it, and
@@ -231,23 +255,28 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 		case isRefusalOnly(session.cfg.Session.Language, text):
 			verdict = interestDeclined
 		}
+		if verdict != interestDeclined && session.isEchoTurn(answered) {
+			verdict = interestEcho
+		}
 	}
 
 	isEndingNear := actions.IsEndingUnderway() || runtime.Engine().IsTerminal()
 	// A machine answered (#409): read after the wait, so this utterance's own
 	// final has been judged, and on every call, so a mark that came after the
 	// response's first verdict refuses its later calls too. A and a refusal
-	// keep their verdicts.
-	if _, isMarked := session.machineAnswered(); isMarked &&
-		verdict != interestOpeningUnheard && verdict != interestDeclined {
-		verdict = interestMachine
-	}
+	// keep their verdicts, and so does an echo where the mark would not refuse.
+	//
 	// A call assistant playing the customer (#743) refuses over an ending
 	// under way too: the call the rule recognised keeps no interest at all,
 	// and the ending it chose is the one under way. Read after the wait, as
 	// the mark is. A call marked by wording alone is judged as before.
+	_, isMarked := session.machineAnswered()
 	_, isAssistantShape := session.assistantShapeHit()
 	isMachineRefused := !isEndingNear || isAssistantShape
+	if isMarked && verdict != interestOpeningUnheard && verdict != interestDeclined &&
+		(verdict != interestEcho || isMachineRefused) {
+		verdict = interestMachine
+	}
 	if !isSameResponse {
 		switch {
 		case isOffer:
@@ -270,6 +299,12 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 				o.canSayOpeningAgain(session, runtime, actions)
 		case verdict == interestDeclined:
 			isRefused = true
+		case verdict == interestEcho:
+			isRefused = true
+			if g.echoSeq != seq {
+				g.echoSeq = seq
+				g.echoTurns++
+			}
 		case verdict == interestMachine:
 			isRefused = isMachineRefused
 		case verdict.isUnconfirmed():
@@ -347,6 +382,8 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 		output = runtime.RefuseAsDeclined(event.ToolName)
 	case interestMachine:
 		output = runtime.RefuseAsMachine(event.ToolName)
+	case interestEcho:
+		output = runtime.RefuseAsEcho(event.ToolName, g.echoTurns > maxEchoQuestions)
 	default:
 		output = runtime.RefuseAsUnconfirmed(event.ToolName)
 	}
