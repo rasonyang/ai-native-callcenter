@@ -499,11 +499,12 @@ func (a *CDRAssembler) assemble(ctx context.Context, snap Snapshot) store.CDR {
 	}
 
 	// A bot leg that answered and never started its session (hasBotNeverStarted)
-	// stamped no flow, so the row takes the DID's, enabled or not. The start
+	// stamped no flow, so the row takes the DID's, enabled or not. So it does
+	// when a later bot did start: the row's flow is the first one's. The start
 	// failed unless the caller left first.
 	botNeverStarted := hasBotNeverStarted(snap, originator)
 	botStartFailed := botNeverStarted && (a.registry == nil || !a.registry.hasCallerLeft(snap.CallID))
-	if botNeverStarted && cdr.FlowID == nil && snap.Bot.DID != "" {
+	if (botNeverStarted || len(bots) > 1) && cdr.FlowID == nil && snap.Bot.DID != "" {
 		if dir, ok := a.queues.(FlowDirectory); ok {
 			if id, err := dir.FlowIDByDID(ctx, snap.Bot.DID); err != nil {
 				a.log.Warn("could not look up the flow of a bot that never started",

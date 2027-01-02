@@ -4,6 +4,7 @@ package telephony
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -35,6 +36,8 @@ type twoBotsRig struct {
 	direction, destination string
 	// caller is what the caller's channel carries now.
 	caller map[string]string
+	// unreadable is the channel whose dump fails.
+	unreadable string
 }
 
 const (
@@ -113,12 +116,18 @@ func (r *twoBotsRig) onBot(name, bot, did string, sec int, extra map[string]stri
 	r.handle(raw(name, bot, "outbound", stampedAt(sec, vars)))
 }
 
-// answers is a bot leg that comes up and the session that is opened on it. The
-// session stamps its flow on the caller's channel before it has started.
-func (r *twoBotsRig) answers(bot, did string, sec int) (start func()) {
+// answersWithoutASession is a bot leg that comes up and nothing more: the
+// number's flow could not be read, or the ACK was lost.
+func (r *twoBotsRig) answersWithoutASession(bot, did string, sec int) {
 	r.onBot("CHANNEL_CREATE", bot, did, sec, nil)
 	r.onBot("CHANNEL_ANSWER", bot, did, sec, nil)
 	r.onBot("CHANNEL_BRIDGE", bot, did, sec, map[string]string{"Other-Leg-Unique-ID": "caller"})
+}
+
+// answers is a bot leg that comes up and the session that is opened on it. The
+// session stamps its flow on the caller's channel before it has started.
+func (r *twoBotsRig) answers(bot, did string, sec int) (start func()) {
+	r.answersWithoutASession(bot, did, sec)
 	flow, slug := r.firstFlow, firstSlug
 	if did == secondDID {
 		flow, slug = r.secondFlow, secondSlug
@@ -323,6 +332,19 @@ func TestACallThatMetTwoBotsHasBothInItsRecord(t *testing.T) {
 			w := r.inbound(45)
 			w.BotSec, w.QueueWaitSec = 24, 19
 			w.Legs = []store.Leg{bot(firstSlug, 4), overflowed("support-zh", 19), bot(secondSlug, 20)}
+			return w
+		}},
+		{"the first bot answers and opens no session, and its queue overflows", func(r *twoBotsRig) {
+			r.arrives()
+			r.answersWithoutASession("bot1", firstDID, 0)
+			r.onBot("CHANNEL_HANGUP_COMPLETE", "bot1", firstDID, 4, nil)
+			r.timesOut("support-zh", 5, 25)
+			r.talks("bot2", secondDID, 25, 45)
+			r.onCaller("CHANNEL_HANGUP_COMPLETE", 45)
+		}, func(r *twoBotsRig) store.CDR {
+			w := r.inbound(45)
+			w.BotSec, w.QueueWaitSec = 24, 19
+			w.Legs = []store.Leg{bot("", 4), overflowed("support-zh", 19), bot(secondSlug, 20)}
 			return w
 		}},
 		{"the first bot is refused, and the second hands over to a person", func(r *twoBotsRig) {
@@ -537,7 +559,10 @@ func (r *twoBotsRig) restarts(queued []string, dumps ...map[string]string) {
 			return fmt.Sprintf(`{"row_count":%d,"rows":[%s]}`, len(rows), strings.Join(rows, ",")), nil
 		}
 		if id, ok := strings.CutPrefix(cmd, "uuid_dump "); ok {
-			return byID[strings.Fields(id)[0]], nil
+			if id = strings.Fields(id)[0]; id == r.unreadable {
+				return "", errors.New("timeout")
+			}
+			return byID[id], nil
 		}
 		if get, ok := strings.CutPrefix(cmd, "uuid_getvar "); ok {
 			if v := r.caller["variable_"+strings.Fields(get)[1]]; v != "" {
@@ -621,6 +646,27 @@ func TestARestartDuringACallThatMetTwoBots(t *testing.T) {
 		r.onBot("CHANNEL_HANGUP_COMPLETE", "bot2", secondDID, 60, nil)
 		r.onCaller("CHANNEL_HANGUP_COMPLETE", 60)
 		// The first bot and the queue are what the restart lost.
+		got := r.row()
+		assertRestartRow(t, got, r.secondFlow, 23, []store.Leg{bot(secondSlug, 23)})
+	})
+
+	t.Run("with the second bot, whose leg cannot be read at first", func(t *testing.T) {
+		t.Parallel()
+		r := newTwoBotsRig(t)
+		toTheQueue(r)
+		r.handle(qLeft("support-zh", 17, 37, "Cancel", "TIMEOUT"))
+		r.answers("bot2", secondDID, 37)()
+		r.unreadable = channel("bot2")
+		r.restarts(nil,
+			dump("caller", "inbound", "bot2", 0, 37, r.caller),
+			dump("bot2", "outbound", "caller", 37, 37, merged(r.botLegVars(secondDID),
+				map[string]string{"variable_sip_call_id": "sip-bot2"})))
+		r.unreadable = ""
+		if _, err := r.c.AdoptLiveChannels(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		r.onBot("CHANNEL_HANGUP_COMPLETE", "bot2", secondDID, 60, nil)
+		r.onCaller("CHANNEL_HANGUP_COMPLETE", 60)
 		got := r.row()
 		assertRestartRow(t, got, r.secondFlow, 23, []store.Leg{bot(secondSlug, 23)})
 	})
