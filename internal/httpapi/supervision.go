@@ -46,8 +46,8 @@ func (s *Server) supervisedSet(r *http.Request, ac AuthContext) (events.Supervis
 	set := events.Supervised{QueueIDs: []uuid.UUID{}, AgentIDs: []uuid.UUID{}}
 	agentID := ac.AgentID
 	if agentID == uuid.Nil && ac.Kind == SubjectUser {
-		// The middleware leaves out an agent it could not read, as if the
-		// account had none.
+		// An account can be given its agent identity while a stream is open.
+		// The heartbeat's recheck finds it here.
 		id, err := s.agentDir.AgentIDForUser(r, ac.SubjectID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return set, err

@@ -119,9 +119,8 @@ func TestAFailedPhoneReadDoesNotRefuseTheLogin(t *testing.T) {
 			http.StatusServiceUnavailable},
 		{"the registration", rename("extension_devices", "devices_away"), rename("devices_away", "extension_devices"),
 			http.StatusServiceUnavailable},
-		// The session's own lookup of the agent treats a failure as no agent.
 		{"the agent of the account", rename("agents", "agents_away"), rename("agents_away", "agents"),
-			http.StatusOK},
+			http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := f.in(t)

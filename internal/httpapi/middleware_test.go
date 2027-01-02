@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rasonyang/ai-native-callcenter/internal/api"
 	"github.com/rasonyang/ai-native-callcenter/internal/auth"
@@ -250,7 +251,7 @@ func hangupAs(t *testing.T, callID uuid.UUID, dir AgentDirectory,
 type noAgents struct{}
 
 func (noAgents) AgentIDForUser(*http.Request, uuid.UUID) (uuid.UUID, error) {
-	return uuid.Nil, errors.New("not an agent")
+	return uuid.Nil, pgx.ErrNoRows
 }
 func (noAgents) QueuesForAgent(*http.Request, uuid.UUID) ([]uuid.UUID, error) { return nil, nil }
 
@@ -329,5 +330,5 @@ func TestAnAgentStillEndsOnlyTheirOwnLeg(t *testing.T) {
 }
 
 func (noAgents) UserIDForAgent(*http.Request, uuid.UUID) (uuid.UUID, error) {
-	return uuid.Nil, errors.New("not an agent")
+	return uuid.Nil, pgx.ErrNoRows
 }
