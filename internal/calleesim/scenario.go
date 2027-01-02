@@ -103,6 +103,20 @@ type Uplink struct {
 	// Turns are the conversation's turns for TURNS, in order; a hang-up must
 	// be last and needs finalStatus 200.
 	Turns []Turn `json:"turns,omitempty"`
+	// Echo mixes what the callee hears into what it sends, on any kind: a
+	// phone on its loudspeaker.
+	Echo *Echo `json:"echo,omitempty"`
+}
+
+// Echo is how the callee's line returns the caller's audio.
+type Echo struct {
+	// DelayMs is how long after it was heard the audio is sent back, LevelDb
+	// its level against what was heard: 0 is as loud, -18 quieter.
+	DelayMs int     `json:"delayMs"`
+	LevelDb float64 `json:"levelDb"`
+	// AfterMs keeps the line clean for this long after media starts, so that
+	// an opening can play through before the echo begins.
+	AfterMs int `json:"afterMs,omitempty"`
 }
 
 // Turn is one turn of a TURNS uplink: when it starts and exactly one of a
@@ -238,6 +252,17 @@ func (b *Behaviour) validate() error {
 		}
 	default:
 		return fmt.Errorf("unknown uplink kind %q", b.Uplink.Kind)
+	}
+	if e := b.Uplink.Echo; e != nil {
+		if e.DelayMs < 20 || e.DelayMs > 2000 {
+			return fmt.Errorf("echo delayMs %d is outside 20..2000", e.DelayMs)
+		}
+		if e.LevelDb > 0 || e.LevelDb < -60 {
+			return fmt.Errorf("echo levelDb %g is outside -60..0", e.LevelDb)
+		}
+		if e.AfterMs < 0 {
+			return fmt.Errorf("echo afterMs %d is negative", e.AfterMs)
+		}
 	}
 	if len(b.Uplink.Bursts) > 0 && b.Uplink.Kind != UplinkBursts {
 		return fmt.Errorf("uplink bursts need kind BURSTS, not %q", b.Uplink.Kind)

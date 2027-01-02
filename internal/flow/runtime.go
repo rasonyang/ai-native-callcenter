@@ -790,6 +790,64 @@ func (r *Runtime) RefuseAsUnconfirmed(name string) string {
 	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
 }
 
+// EchoNext is what RefuseAsEcho tells the model to do next.
+type EchoNext int
+
+const (
+	// EchoAskAgain: ask the question again and wait for the answer.
+	EchoAskAgain EchoNext = iota
+	// EchoCloseCall: the question has been asked again as often as the rule
+	// allows; stop asking and close the call politely.
+	EchoCloseCall
+	// EchoAskNothing: the call is ending already; there is no turn left to ask
+	// or to answer in.
+	EchoAskNothing
+)
+
+// RefuseAsEcho is the answer to a tool that would record the customer's
+// interest when the words it answered began with the bot's own voice coming
+// back down the line (#1259), whether or not it cut the question: the customer
+// said nothing to it. A refusal as a conversation, ok=0; nothing runs. On
+// EchoAskAgain the phase's instruction is the way on. The others carry no hint,
+// as in RefuseAsOfferNeverHeard; EchoCloseCall also says that an answer of the
+// customer's own before the end still counts. Like RefuseAsAcknowledgement it
+// names no answer word. It logs nothing.
+func (r *Runtime) RefuseAsEcho(name string, next EchoNext) string {
+	isZH := r.engine.Lang() == LangZH
+	reason := "what was heard was your own voice coming back down the line, not the caller: " +
+		"they have not answered your question, so " + name +
+		" was not carried out and no interest was recorded. "
+	if isZH {
+		reason = "刚才听到的是你自己的声音从线路上传了回来,不是来电者在说话:对方还没有回答你的问题," +
+			"所以没有执行 " + name + ",也没有记录任何意向。"
+	}
+	switch next {
+	case EchoAskNothing:
+		if isZH {
+			reason += "通话正在结束,什么都不用再问,让它正常结束"
+		} else {
+			reason += "The call is already ending: ask nothing more and let it end"
+		}
+		return Failed(reason, "").asToolOutput()
+	case EchoCloseCall:
+		if isZH {
+			reason += "这条线路上问题问不清楚,不要再问了。礼貌地感谢对方、道别并结束通话。" +
+				"如果在这之前对方自己回答了这个问题,那个回答仍然有效,照常执行 " + name
+		} else {
+			reason += "The question does not get through on this line, so do not ask it again. " +
+				"Thank them, say goodbye politely and end the call. " +
+				"If before that they answer it themselves, that answer counts: call " + name + " for it as usual"
+		}
+		return Failed(reason, "").asToolOutput()
+	}
+	if isZH {
+		reason += "请把刚才的问题完整地再问一遍,等对方回答之后再继续"
+	} else {
+		reason += "Ask your question again in full, and wait for their answer to it"
+	}
+	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
+}
+
 // RefuseAsAcknowledgement is the answer to a tool that could move the call when
 // the caller's last words were only an acknowledgement that cut the bot while
 // it was speaking, not an answer to what was asked: a refusal as a

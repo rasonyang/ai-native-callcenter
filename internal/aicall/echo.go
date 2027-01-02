@@ -132,22 +132,28 @@ func (s *Session) finishEchoProbe() {
 		"isSuppressionFailed", sup.IsFailed)
 }
 
-// withEchoVerdict judges a speech interruption for the echo measurement: it
-// asks whether the last 600 ms of uplink are the bot's own voice coming back,
-// counts the verdict, and adds isEchoLikely to the interruption's log
-// attributes. Measurement only: it changes nothing about the interruption,
-// and both callers run it after the flush and after the provider is told (the
-// waveform correlation is not on a per-frame path). An unknown verdict
-// (nothing to judge from, or a weak correlation with no echo delay known) is
-// not "not echo" and adds no isEchoLikely; an unmeasured call (a leg that
-// cannot report what it sends) is neither counted nor annotated.
-func (s *Session) withEchoVerdict(args []any) []any {
+// withEchoVerdict judges speech over the bot's audio for the echo measurement:
+// it asks whether the last 600 ms of uplink are the bot's own voice coming
+// back, adds isEchoLikely to the log attributes of the line that reports the
+// speech, and reports whether it is an echo. isCut says the speech cut the bot,
+// and only then is the verdict counted: speech that is held, or that the
+// barge-in guard ignored, has interrupted nothing. It changes nothing about the interruption: an echo cuts
+// as speech does, and the callers mark the caller utterance that began with it
+// for the lead guard (#1259, noteProviderEcho, noteEcho). On a cut, every
+// caller runs it after the flush and after the provider is told (the waveform
+// correlation is not on a per-frame path). An unknown verdict (nothing to judge
+// from, or a weak correlation with no echo delay known) is not "not echo" and
+// adds no isEchoLikely; an unmeasured call (a leg that cannot report what it
+// sends) is neither counted nor annotated.
+func (s *Session) withEchoVerdict(args []any, isCut bool) (_ []any, isEcho bool) {
 	probe := s.echo.Load()
 	if probe == nil {
-		return args
+		return args, false
 	}
 	j := probe.Judge()
-	obs.RecordSpeechInterruption(string(j.Verdict))
+	if isCut {
+		obs.RecordSpeechInterruption(string(j.Verdict))
+	}
 	switch j.Verdict {
 	case echoprobe.VerdictEcho:
 		args = append(args, "isEchoLikely", true)
@@ -163,5 +169,5 @@ func (s *Session) withEchoVerdict(args []any) []any {
 			"echoLagMs", j.LagMs,
 			"echoUplinkLevelDb", j.UplinkLevelDb)
 	}
-	return args
+	return args, j.Verdict == echoprobe.VerdictEcho
 }

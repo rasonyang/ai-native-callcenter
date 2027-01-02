@@ -255,7 +255,8 @@ func init() {
 			"said nothing), MACHINE_WORDING (the call is marked as answered by a machine, "+
 			"#409; over an ending under way it runs and counts the same), ASSISTANT_SHAPE "+
 			"(the in-call rule recognised a call assistant playing the customer, #743; refused "+
-			"over an ending under way too). Ran: WORDS (any "+
+			"over an ending under way too), ECHO (the words began over the bot's audio and were "+
+			"judged to be its own echo, #1259; refused over an ending under way too). Ran: WORDS (any "+
 			"other words), UNCONFIRMED (words not known, let through: a later response on the "+
 			"same caller turn, or an ending under way). Read from the caller's transcript, so a "+
 			"signal rather than proof."))
@@ -823,6 +824,9 @@ const (
 	// LeadGuardAssistantShape: the in-call rule recognised a call assistant
 	// playing the customer (#743); refused, over an ending under way too.
 	LeadGuardAssistantShape = "ASSISTANT_SHAPE"
+	// LeadGuardEcho: the caller turn began with speech over the bot's audio
+	// judged to be its own echo (#1259); refused, over an ending under way too.
+	LeadGuardEcho = "ECHO"
 )
 
 // The kinds of machine that mark a call as answered by one

@@ -303,7 +303,9 @@ func (s *Session) onSpeechStarted(itemID string) {
 		s.mu.Lock()
 		s.timer.onSpeechStarted()
 		s.mu.Unlock()
-		s.bargeIn(provider.InterruptReasonSpeech)
+		if s.bargeIn(provider.InterruptReasonSpeech) {
+			s.noteEcho(itemID)
+		}
 		// After the barge-in, so a consumer sees the cut before the speech.
 		s.emit(Event{Type: EventTypeCallerSpeech})
 		return
@@ -331,8 +333,14 @@ func (s *Session) onSpeechStarted(itemID string) {
 		s.takeFloor(u, true)
 		return
 	}
-	s.log.Info("holding speech over the bot's audio until the words are known",
-		"itemId", itemID, "capMs", holdCap.Milliseconds())
+	// Judged now as well as at a cut: an echo ends after the audio it echoes, so
+	// by the time its words are known there may be nothing left to cut, and no
+	// verdict would be taken (#1259).
+	args, isEcho := s.withEchoVerdict([]any{"itemId", itemID, "capMs", holdCap.Milliseconds()}, false)
+	s.log.Info("holding speech over the bot's audio until the words are known", args...)
+	if isEcho {
+		s.noteEcho(itemID)
+	}
 }
 
 func (s *Session) onHoldCap(u *utterance) {
@@ -377,7 +385,9 @@ func (s *Session) takeFloor(u *utterance, isOnStart bool) {
 	s.mu.Lock()
 	s.timer.onSpeechStarted()
 	s.mu.Unlock()
-	s.cutIn(provider.InterruptReasonSpeech, isOnStart)
+	if s.cutIn(provider.InterruptReasonSpeech, isOnStart) {
+		s.noteEcho(u.itemID)
+	}
 	s.emit(Event{Type: EventTypeCallerSpeech})
 
 	s.bc.mu.Lock()

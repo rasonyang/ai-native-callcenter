@@ -39,6 +39,25 @@ outbound calls through `POST /calls` with `kind` `AI_OUTBOUND`, the DID 95072
 and the numbers in the scenario file, one at a time. Each case also has a
 `byeAfterMs` backstop: 90 s, and 150 s for L3.
 
+## A callee on a loudspeaker
+
+An uplink of any kind takes an `echo`: what the callee hears is mixed into what
+it sends, `delayMs` later and at `levelDb` against what was heard (0 is as loud,
+negative is quieter). `afterMs` keeps the line clean for that long after media
+starts, so that the bot's opening can play through and a later line is the first
+the echo cuts:
+
+```json
+{"uplink": {"kind": "TURNS",
+  "echo": {"delayMs": 400, "levelDb": -18, "afterMs": 9000},
+  "turns": [{"when": "BOT_QUIET", "afterMs": 900, "text": "你好，你说吧。", "language": "zh"}]}}
+```
+
+The record's uplink stamps (`uplinkFirstFrameSentAfterInviteMs` and the turns'
+sent times) are of the callee's own audio, never of an echo alone. The bot's log
+says what its measurement made of it: `isEchoLikely` and `echoLagMs` on the
+interruption lines, and `ai echo measurement` at the end of the call.
+
 ## Recognise what the callee heard
 
 A behaviour with `isDownlinkKept: true` keeps its dialog's received audio as
