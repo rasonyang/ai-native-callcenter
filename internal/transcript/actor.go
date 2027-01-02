@@ -39,6 +39,9 @@ type Publisher interface {
 type Store interface {
 	InsertTranscriptLine(ctx context.Context, callID uuid.UUID, line store.TranscriptLine) error
 	MarkTranscriptHeard(ctx context.Context, callID uuid.UUID, seq int, heard string, playedMs *int32) error
+	// ListTranscriptBefore reads the newest lines of a call. The actor asks for
+	// one of them once, to learn the number a call's lines already reached.
+	ListTranscriptBefore(ctx context.Context, callID uuid.UUID, beforeSeq *int64, limit int) ([]store.TranscriptLine, error)
 }
 
 // Line is one thing said or done, as a producer reports it. Seq, occurredAt
@@ -374,6 +377,34 @@ func (a *Actor) markHeard(mark Mark) {
 	}
 }
 
+// resumeSeq continues the numbering a call already reached. A call that
+// outlived a restart is adopted and gets a new actor, and a new actor counts
+// from 1; the ledger's unique (call_id, seq) drops every line whose number is
+// already stored, without an error, so the lines said after the restart would
+// be missing from a transcript that looks complete (#1267). Read once, before
+// the first number is handed out, and only for an actor that has not numbered
+// anything yet: a call nobody stored lines for costs one empty read.
+func (a *Actor) resumeSeq() {
+	if a.seq != 0 || a.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lines, err := a.store.ListTranscriptBefore(ctx, a.callID, nil, 1)
+	if err != nil {
+		// Numbering from 1 would drop the lines after a restart's, silently and
+		// permanently. Better to lose the read's benefit than to lose lines
+		// without a trace: the error is loud here, and the next line takes the
+		// number the read would have given it when the read succeeds.
+		a.log.Error("could not read the last transcript line; numbering starts over",
+			"callId", a.callID, "error", err)
+		return
+	}
+	if len(lines) > 0 && lines[len(lines)-1].Seq > a.seq {
+		a.seq = lines[len(lines)-1].Seq
+	}
+}
+
 func (a *Actor) handle(line Line) {
 	now := time.Now().UTC()
 
@@ -412,6 +443,7 @@ func (a *Actor) handle(line Line) {
 		}
 	}
 
+	a.resumeSeq()
 	a.seq++
 	seq := a.seq
 

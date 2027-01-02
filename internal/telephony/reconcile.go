@@ -630,9 +630,14 @@ func adoptedCallTypeOf(ev SwitchEvent) events.CallType {
 	case events.CallTypeInbound, events.CallTypeOutbound, events.CallTypeInternal:
 		return events.CallType(ev.Raw.Variable(VarCallTypeBefore))
 	}
-	if events.CallType(ev.CallTypeHint) != events.CallTypeInternal {
-		return callTypeOf(ev)
+	switch events.CallType(ev.CallTypeHint) {
+	case events.CallTypeInbound, events.CallTypeOutbound:
+		return events.CallType(ev.CallTypeHint)
 	}
+	// The leg's own managed-phone mark, not the context it sits in. A caller
+	// transferred to a queue's extension is in that extension's context by the
+	// time the dump is read, and the context is the one thing a transfer
+	// changes (#1267). One of our phones placing a call keeps its mark.
 	if ev.Raw.Variable("aicc_extension") != "" {
 		return events.CallTypeInternal
 	}
@@ -642,7 +647,10 @@ func adoptedCallTypeOf(ev SwitchEvent) events.CallType {
 	if ev.Raw.Variable("aicc_did") != "" || ev.Raw.Variable("aicc_destination") != "" {
 		return events.CallTypeOutbound
 	}
-	return events.CallTypeInternal
+	if events.CallType(ev.CallTypeHint) == events.CallTypeInternal {
+		return events.CallTypeInternal
+	}
+	return callTypeOf(ev)
 }
 
 // AdoptLiveChannels asks the switch what it holds and brings the registry up

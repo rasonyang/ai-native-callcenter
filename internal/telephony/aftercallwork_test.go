@@ -871,3 +871,112 @@ func TestWhoElseOwesAfterCallWorkIsUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// A carrier's caller who reached the agent through a queue is typed INBOUND
+// after a restart, as it was live. By the time the dump is taken the caller has
+// been transferred to the queue's extension, so their leg's context is no longer
+// `public`, and the context is what used to decide it (#1267). The leg's own
+// managed-phone mark is what tells an outside caller from one of ours.
+func TestAnAdoptedQueueCallKeepsTheTypeItHadLive(t *testing.T) {
+	t.Parallel()
+	createdAt := time.Now().Add(-time.Minute).UnixMicro()
+	answeredAt := createdAt + 3_000_000
+	us := func(v int64) string { return strconv.FormatInt(v, 10) }
+
+	// The caller was delivered from a queue: their leg sits in the queue's
+	// extension's context, carries no call-type stamp and no kept type, and the
+	// callee is the queue's member session. The same shape as a caller still in
+	// `public`, one transfer later.
+	queued := func(callerID, calleeID string) map[string]map[string]string {
+		callID := uuid.NewString()
+		return map[string]map[string]string{
+			callerID: {
+				"Call-Direction": "inbound", "Answer-State": "answered",
+				"Caller-Caller-ID-Number": customerNumber, "Caller-Destination-Number": "95012",
+				"Caller-Context":        "aicc",
+				"variable_aicc_call_id": callID,
+				"Other-Leg-Unique-ID":   calleeID,
+			},
+			calleeID: {
+				"Call-Direction": "outbound", "Answer-State": "answered",
+				"Caller-Caller-ID-Number": customerNumber, "Caller-Destination-Number": agentExtension,
+				"Caller-Context":                  "default",
+				"variable_dialed_user":            agentExtension,
+				"variable_aicc_call_id":           callID,
+				"variable_cc_member_session_uuid": callerID,
+				"Other-Leg-Unique-ID":             callerID,
+			},
+		}
+	}
+
+	for _, tc := range []struct {
+		name          string
+		isCalleeFirst bool
+	}{
+		{"caller listed first", false},
+		{"callee listed first", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			callerID, calleeID := uuid.NewString(), uuid.NewString()
+			dumps := queued(callerID, calleeID)
+			for id, h := range dumps {
+				h["Unique-ID"] = id
+				h["Caller-Channel-Created-Time"] = us(createdAt)
+				h["Caller-Channel-Answered-Time"] = us(answeredAt)
+				h["Caller-Channel-Bridged-Time"] = us(answeredAt)
+			}
+			order := []string{callerID, calleeID}
+			if tc.isCalleeFirst {
+				order = []string{calleeID, callerID}
+			}
+			var rows []string
+			for _, id := range order {
+				rows = append(rows, `{"uuid":"`+id+`","callstate":"ACTIVE","created_epoch":"`+
+					us(createdAt/1_000_000)+`"}`)
+			}
+			listing := `{"row_count":2,"rows":[` + strings.Join(rows, ",") + `]}`
+			cmd := &fakeCommander{up: true, replyFor: func(cmd string) (string, error) {
+				switch {
+				case cmd == "show channels as json":
+					return listing, nil
+				case strings.HasPrefix(cmd, "uuid_dump "):
+					h, ok := dumps[strings.Fields(cmd)[1]]
+					if !ok {
+						return "-ERR No such channel!", nil
+					}
+					return jsonOf(t, h), nil
+				}
+				return "", nil
+			}}
+
+			agents := &presenceCalls{}
+			registry := NewRegistry(nullPublisher{})
+			t.Cleanup(registry.Shutdown)
+			c := NewCoordinator(registry, NewAdapter(cmd, "aicc.test"), agents, nullPublisher{})
+
+			if _, err := c.AdoptLiveChannels(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			callID, callType := callTypeOfChannel(t, registry, callerID)
+			if calleeCall, _ := callTypeOfChannel(t, registry, calleeID); calleeCall != callID {
+				t.Fatalf("the adopted legs are on two calls (%s and %s)", callID, calleeCall)
+			}
+			if callType != events.CallTypeInbound {
+				t.Fatalf("the adopted queue call is %s, want %s as it was stamped live", callType, events.CallTypeInbound)
+			}
+
+			// The call ends after the restart: the agent owes it after-call work.
+			ctx := t.Context()
+			c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", calleeID, "outbound", nil))
+			c.Handle(ctx, raw("CHANNEL_HANGUP_COMPLETE", callerID, "inbound", nil))
+			waitFor(t, func() bool { return len(agents.wrappedUp()) >= 1 })
+			if got := agents.wrappedUp(); !slices.Equal(got, []uuid.UUID{testAgentID}) {
+				t.Errorf("after-call work started for %v, want %v", got, []uuid.UUID{testAgentID})
+			}
+			if !agents.tookOffCall(testAgentID) {
+				t.Errorf("agent %s was not taken off the call", testAgentID)
+			}
+		})
+	}
+}
