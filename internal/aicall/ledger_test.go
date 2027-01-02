@@ -101,6 +101,21 @@ func (f *fakeTranscripts) MarkTranscriptHeard(_ context.Context, callID uuid.UUI
 	return nil
 }
 
+func (f *fakeTranscripts) ListTranscriptBefore(_ context.Context, callID uuid.UUID, beforeSeq *int64, limit int) ([]store.TranscriptLine, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []store.TranscriptLine
+	for _, l := range f.lines[callID] {
+		if beforeSeq == nil || int64(l.Seq) < *beforeSeq {
+			out = append(out, l)
+		}
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
 func (f *fakeTranscripts) get(callID uuid.UUID) []store.TranscriptLine {
 	f.mu.Lock()
 	defer f.mu.Unlock()

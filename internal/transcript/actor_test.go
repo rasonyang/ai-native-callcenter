@@ -50,6 +50,26 @@ func (f *fakeStore) MarkTranscriptHeard(_ context.Context, _ uuid.UUID, seq int,
 	return nil
 }
 
+// ListTranscriptBefore answers the actor's one read of what a call already
+// holds, newest last, as the ledger does.
+func (f *fakeStore) ListTranscriptBefore(_ context.Context, _ uuid.UUID, beforeSeq *int64, limit int) ([]store.TranscriptLine, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []store.TranscriptLine
+	for _, l := range f.lines {
+		if beforeSeq == nil || int64(l.Seq) < *beforeSeq {
+			out = append(out, l)
+		}
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
 func (f *fakeStore) all() []store.TranscriptLine {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -609,5 +629,35 @@ func TestLinesOfOneTurnKeepTheirHeardMarksApart(t *testing.T) {
 	}
 	if lines[1].Content["heard"] != "NONE" {
 		t.Errorf("the second final reads %v, want NONE", lines[1].Content)
+	}
+}
+
+// A call that outlived a restart is adopted and gets a new actor, and the lines
+// said after it must continue the numbers the call already reached. The
+// ledger's unique (call_id, seq) drops a line whose number is taken, without an
+// error, so a new actor counting from 1 loses the lines after the restart from a
+// transcript that then looks whole (#1267).
+func TestANewActorContinuesTheNumbersAlreadyStored(t *testing.T) {
+	t.Parallel()
+	st := &fakeStore{lines: []store.TranscriptLine{
+		{Seq: 1, Speaker: store.SpeakerCustomer, Kind: store.TranscriptKindText, Content: map[string]any{"text": "before"}},
+		{Seq: 2, Speaker: store.SpeakerHumanAgent, Kind: store.TranscriptKindText, Content: map[string]any{"text": "before too"}},
+		// Not contiguous on purpose: the number to continue from is the highest
+		// one stored, not the count of rows.
+		{Seq: 7, Speaker: store.SpeakerCustomer, Kind: store.TranscriptKindText, Content: map[string]any{"text": "the last one stored"}},
+	}}
+	pub := &fakePub{}
+	reg := NewRegistry(st, pub, discard())
+	callID := uuid.Must(uuid.NewV7())
+	actor := reg.For(callID, events.CallTypeInbound, time.Now().UTC().Add(-time.Minute))
+	actor.Post(final(store.SpeakerCustomer, "said after the restart"))
+	reg.Close(callID)
+
+	lines := st.all()
+	if len(lines) != 4 {
+		t.Fatalf("stored %d lines, want the three seeded and one new", len(lines))
+	}
+	if got := lines[3].Seq; got != 8 {
+		t.Errorf("the first line after the restart has seq %d, want 8, the number after the highest stored", got)
 	}
 }

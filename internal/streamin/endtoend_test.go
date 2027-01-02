@@ -130,6 +130,21 @@ func (c *capturingStore) MarkTranscriptHeard(_ context.Context, _ uuid.UUID, _ i
 	return nil
 }
 
+func (c *capturingStore) ListTranscriptBefore(_ context.Context, _ uuid.UUID, beforeSeq *int64, limit int) ([]store.TranscriptLine, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []store.TranscriptLine
+	for _, l := range c.lines {
+		if beforeSeq == nil || int64(l.Seq) < *beforeSeq {
+			out = append(out, l)
+		}
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
 func (c *capturingStore) all() []store.TranscriptLine {
 	c.mu.Lock()
 	defer c.mu.Unlock()
