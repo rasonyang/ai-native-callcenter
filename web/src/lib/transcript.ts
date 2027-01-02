@@ -288,6 +288,15 @@ export function useCallTranscript(
     setReported('ENDED')
   }, [callId, isLive, queryClient])
 
+  // What a stream said about the state holds while that stream is heard. The
+  // one after a refusal replays nothing (#1263), so a change in between is only
+  // in the snapshot read once it opens, and that snapshot may say so. Cleared
+  // as the stream goes, not as it comes back: by then the new one may have
+  // spoken. A call that is over stays over.
+  useEffect(() => {
+    if (streamStatus !== 'connected' && !isEnded.current) isStateFromStream.current = false
+  }, [streamStatus])
+
   const canTrimTail = () =>
     !hasLoadedHistory.current && !isLoadingEarlier.current && followingRef.current
 
@@ -376,7 +385,9 @@ export function useCallTranscript(
     if (!isStateFromStream.current || snapshot.data.state === 'ENDED') {
       setReported(snapshot.data.state)
     }
-  }, [snapshot.data, isLive])
+    // `dataUpdatedAt`: a snapshot equal to the last one keeps its identity, and
+    // it still has to correct a state the stream reported in between.
+  }, [snapshot.data, snapshot.dataUpdatedAt, isLive])
 
   const loadEarlier = useCallback(async () => {
     if (!callId || isLoadingEarlier.current) return

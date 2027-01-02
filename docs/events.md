@@ -39,8 +39,8 @@ or `403` and stops, while after a narrowing it is accepted under the new scope
 and continues streaming. An API key that lost `calls:read:own` can no longer
 open the stream at all: its next connection is answered
 `403 INSUFFICIENT_SCOPE`, whatever other scopes it keeps. The SPA rechecks
-`/auth/me` when the stream reaches `CLOSED` and sends a refused session to the
-sign-in screen.
+`/auth/me` when the stream reaches `CLOSED`, sends a refused session to the
+sign-in screen, and otherwise opens a new stream.
 
 ### With an API key
 
@@ -105,6 +105,14 @@ type; the default `onmessage` handler never fires.
 The browser reconnects on its own after a drop and echoes the last `id:` it saw
 in the `Last-Event-ID` request header, which is exactly what the resume
 mechanism below expects.
+
+It does not retry a request that was **refused**. Any answer but 200 (a `503
+STORAGE_DOWN`, a reverse proxy's 502 while the application restarts) closes the
+`EventSource` for good: its `readyState` is 2 (`CLOSED`) in the `error` handler,
+where a drop leaves it at 0. Unless the session is over (`GET /auth/me` answers
+`401`, or `403 USER_SUSPENDED`), open a new `EventSource`, after a delay that
+grows with each refusal and has some jitter. A new one sends no `Last-Event-ID`,
+so nothing is replayed: refetch state over REST once it opens.
 
 A client that cannot set the header (a non-browser SSE library, for instance)
 passes the same value as the `lastEventId` query parameter.

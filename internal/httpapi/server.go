@@ -517,9 +517,8 @@ func (s *Server) router() chi.Router {
 		//
 		// The one route that does not go through the wrapper. Binding the
 		// contract's parameters here would reject a resume point it cannot
-		// parse, and an EventSource retries a rejected request forever with
-		// the same header — see StreamEvents for why that must degrade to a
-		// fresh stream instead.
+		// parse, and an EventSource never retries a refused request — see
+		// StreamEvents for why that must degrade to a fresh stream instead.
 		//
 		// Being outside the wrapper, it is also outside enforceContract, so it
 		// applies the contract's rule for itself — the one place in this file
