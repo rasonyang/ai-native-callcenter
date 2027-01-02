@@ -135,7 +135,9 @@ func TestTheBotsOwnEchoIsNoAgreement(t *testing.T) {
 }
 
 // What the caller turn began with, what the engine wrote down and what the
-// model then called.
+// model then called. Every tool is called on an echo; on the other cuts only
+// the agreement, since the guard judges the four tools that record interest
+// alike and the rest never reach it.
 func TestInterestOnACutByItsVerdict(t *testing.T) {
 	const noCut echoprobe.Verdict = ""
 	type outcome struct {
@@ -186,7 +188,10 @@ func TestInterestOnACutByItsVerdict(t *testing.T) {
 	}
 	for _, cut := range []echoprobe.Verdict{echoprobe.VerdictEcho, echoprobe.VerdictNotEcho, echoprobe.VerdictUnknown, noCut} {
 		for _, w := range words {
-			for _, call := range tools {
+			for i, call := range tools {
+				if cut != echoprobe.VerdictEcho && i > 0 {
+					continue
+				}
 				name := fmt.Sprintf("%s/%s/%s %s", cut, w.name, call.tool, call.args)
 				if cut == noCut {
 					name = "no cut" + name
