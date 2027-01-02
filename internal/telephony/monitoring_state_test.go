@@ -1408,12 +1408,12 @@ func (sw *playedSwitch) has(legID, extension string, extra map[string]string) {
 }
 
 func (sw *playedSwitch) linkDown() {
-	sw.m.cmd.err = esl.ErrDown
+	sw.m.cmd.up, sw.m.cmd.err = false, esl.ErrDown
 	sw.m.cmd.replyFor = nil
 }
 
 func (sw *playedSwitch) linkUp() {
-	sw.m.cmd.err = nil
+	sw.m.cmd.up, sw.m.cmd.err = true, nil
 	sw.m.cmd.replyFor = func(cmd string) (string, error) {
 		if sw.unheard != "" && strings.HasPrefix(cmd, sw.unheard) {
 			return "", esl.ErrTimeout
