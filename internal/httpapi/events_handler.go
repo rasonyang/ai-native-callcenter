@@ -39,10 +39,10 @@ const credentialRecheckTimeout = 2 * time.Second
 //
 // This is the one operation that reads its own parameters rather than taking
 // them from the generated wrapper. The wrapper rejects a resume point it
-// cannot parse, and an EventSource retries a failed request forever with the
-// same header: a mangled Last-Event-ID would become a reconnect loop instead
-// of a stream that simply starts fresh. Degrading is the safer failure here,
-// so the leniency below is deliberate.
+// cannot parse, and an EventSource never retries a refused request: a mangled
+// Last-Event-ID would leave a page that does not open a new one itself without
+// events for good, instead of a stream that simply starts fresh. Degrading is
+// the safer failure here, so the leniency below is deliberate.
 func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, _ api.StreamEventsParams) {
 	ac, ok := mustAuth(w, r)
 	if !ok {

@@ -155,8 +155,8 @@ func TestAResumePointAboveTheNewestIsResetOnce(t *testing.T) {
 	}
 }
 
-// The control: an EventSource retries a refused request with the same header
-// forever, so a mangled resume point is a fresh stream.
+// The control: an EventSource never retries a refused request, so a mangled
+// resume point is a fresh stream.
 func TestAMangledResumePointStartsAFreshStream(t *testing.T) {
 	t.Parallel()
 	hub := events.NewHub(events.NewSequence(&stubReserver{}, "events"))

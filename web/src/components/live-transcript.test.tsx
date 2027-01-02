@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LiveTranscript } from '@/components/live-transcript'
 import i18n from '@/lib/i18n'
 import { mergeLine, statusFor, type Line } from '@/lib/transcript'
-import { EventStreamProvider } from '@/lib/use-event-stream'
+import { EventStreamProvider, type StreamStatus } from '@/lib/use-event-stream'
 import type { AiccEvent, EventType } from '@/lib/events'
 
 import { AGENT_ID, CALL_ID } from '@/test/harness'
@@ -46,11 +46,11 @@ function renderPanel(options: { items?: unknown[]; failSnapshot?: boolean; state
   )
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const tree = (callId: string | undefined) => (
+  const tree = (callId: string | undefined, status: StreamStatus = 'connected') => (
     <QueryClientProvider client={client}>
       <I18nextProvider i18n={i18n}>
-        <EventStreamProvider value={{ status: 'connected', listeners }}>
-          <LiveTranscript callId={callId} myAgentId={AGENT_ID} streamStatus="connected" />
+        <EventStreamProvider value={{ status, listeners }}>
+          <LiveTranscript callId={callId} myAgentId={AGENT_ID} streamStatus={status} />
         </EventStreamProvider>
       </I18nextProvider>
     </QueryClientProvider>
@@ -63,7 +63,9 @@ function renderPanel(options: { items?: unknown[]; failSnapshot?: boolean; state
   }
   /** What the cockpit passes as the roster changes: a call id, or none. */
   const showCall = (callId: string | undefined) => view.rerender(tree(callId))
-  return { ...view, emit, options, client, showCall }
+  /** The stream's status changes, as the shell passes it on. */
+  const showStream = (status: StreamStatus) => view.rerender(tree(CALL_ID, status))
+  return { ...view, emit, options, client, showCall, showStream }
 }
 
 /** One persisted row, as the snapshot serves it. */
@@ -382,6 +384,50 @@ describe('a refetched snapshot', () => {
 
     expect(await screen.findByText('Call ended')).toBeInTheDocument()
     expect(screen.getByText('still readable')).toBeInTheDocument()
+  })
+
+  // A stream opened after a refusal replays nothing (#1263): what the last one
+  // said about the state may have changed while nobody was listening.
+  it.each([
+    ['a state never seen before', 'CONNECTING', 'LIVE', 'DEGRADED', 'Transcribing one side'],
+    ['the very snapshot it read first', 'LIVE', 'DEGRADED', 'LIVE', 'Transcribing…'],
+  ])('takes the state from the snapshot after the stream was away: %s', async (_label, first, streamed, now, shown) => {
+    const { emit, options, client, showStream } = renderPanel({ items: [row(1, 'before')], state: first })
+    expect(await screen.findByText('before')).toBeInTheDocument()
+    act(() => emit({ state: streamed }, 'CALL_TRANSCRIPTION_STATE'))
+
+    showStream('reconnecting')
+    options.state = now
+    showStream('connected')
+    await act(async () => {
+      await client.invalidateQueries()
+    })
+    expect(await screen.findByText(shown)).toBeInTheDocument()
+
+    // And what the new stream says is newer than any snapshot again.
+    act(() => emit({ state: 'STOPPED' }, 'CALL_TRANSCRIPTION_STATE'))
+    await act(async () => {
+      await client.invalidateQueries()
+    })
+    expect(screen.getByText('Transcription ended')).toBeInTheDocument()
+  })
+
+  it('keeps Call ended when the stream goes away after the call finished', async () => {
+    const { emit, options, client, showStream } = renderPanel({ items: [row(1, 'before')] })
+    expect(await screen.findByText('before')).toBeInTheDocument()
+    act(() => emit({}, 'CALL_CDR'))
+    expect(screen.getByText('Call ended')).toBeInTheDocument()
+
+    showStream('reconnecting')
+    // The server may still hold the call for a moment after its record is out.
+    options.state = 'STOPPED'
+    options.items = [row(1, 'before'), row(2, 'its last words')]
+    showStream('connected')
+    await act(async () => {
+      await client.invalidateQueries()
+    })
+    expect(await screen.findByText('its last words')).toBeInTheDocument()
+    expect(screen.getByText('Call ended')).toBeInTheDocument()
   })
 })
 

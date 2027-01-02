@@ -18,9 +18,9 @@ import (
 // through the generated wrapper, with the reason.
 //
 // StreamEvents parses its own Last-Event-ID and is mounted by hand: an
-// EventSource retries a rejected request forever with the same header, so a
-// resume point the wrapper cannot parse must degrade to a fresh stream rather
-// than become a reconnect loop. It is still routed — see the /events line in
+// EventSource never retries a refused request, so a resume point the wrapper
+// cannot parse must degrade to a fresh stream rather than leave the page
+// without one. It is still routed — see the /events line in
 // router.
 var mountedElsewhere = []string{"StreamEvents"}
 

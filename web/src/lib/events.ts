@@ -2,10 +2,11 @@
  * Event stream types and the single EventSource that feeds the whole app.
  *
  * Scope is decided by the server from the session identity; the client only
- * ever narrows. Reconnection and Last-Event-ID resume are handled by the
- * browser's own EventSource implementation. The envelope and event-name
- * vocabulary come from the generated contract; stable per-type payloads are
- * the Sse*Payload schemas there.
+ * ever narrows. A stream that drops is reconnected, and resumed with
+ * Last-Event-ID, by the browser's own EventSource implementation; one that is
+ * refused is not, and `useEventStream` opens a new one. The envelope and
+ * event-name vocabulary come from the generated contract; stable per-type
+ * payloads are the Sse*Payload schemas there.
  */
 import type { components } from '@/generated/api'
 
@@ -29,7 +30,7 @@ export function connectEvents(handlers: {
   onReset?: () => void
   onOpen?: () => void
   onError?: () => void
-  /** The browser stopped retrying because the server refused the stream. */
+  /** The stream was refused: the browser will not retry it. */
   onClosed?: () => void
 }): () => void {
   const source = new EventSource('/api/v1/events', { withCredentials: true })
@@ -38,9 +39,9 @@ export function connectEvents(handlers: {
   if (handlers.onError || handlers.onClosed) {
     source.addEventListener('error', () => {
       handlers.onError?.()
-      // EventSource.CLOSED (2): the server answered with a non-200 response
-      // (401 SESSION_EXPIRED, 403 USER_SUSPENDED) and the browser will not
-      // retry. A dropped stream is CONNECTING (0) and reconnects on its own.
+      // EventSource.CLOSED (2): the answer was not 200 (401 SESSION_EXPIRED,
+      // 503 STORAGE_DOWN, a proxy's 502) and the browser will not retry. A
+      // dropped stream is CONNECTING (0) and reconnects on its own.
       if (source.readyState === 2) handlers.onClosed?.()
     })
   }

@@ -91,12 +91,23 @@ export function useStaffedQueueIds(isEnabled: boolean) {
 }
 
 /**
- * How long the route's session check waits for `/me`. Without a bound a server
- * that accepts the connection and never answers leaves the navigation pending
- * for good, with neither a page nor an error; the abort ends it as a failure
- * to reach the server, which the error state shows and "Try again" retries.
+ * How long a check of the session waits for `/me`. Without a bound a server
+ * that accepts the connection and never answers leaves the caller waiting for
+ * good: a navigation with neither a page nor an error, or a page that never
+ * opens its event stream again. The abort ends it as a failure to reach the
+ * server.
  */
 const SESSION_CHECK_TIMEOUT_MS = 10_000
+
+async function fetchSessionInTime(): Promise<Identity | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), SESSION_CHECK_TIMEOUT_MS)
+  try {
+    return await fetchSession(controller.signal)
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 /**
  * The user this tab has proved signed in, if any, whatever its age. It lets
@@ -130,14 +141,7 @@ export async function loadSession(
   if (cached?.data && Date.now() - cached.dataUpdatedAt < reuseProvedWithinMs) {
     return cached.data
   }
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), SESSION_CHECK_TIMEOUT_MS)
-  let user: Identity | null
-  try {
-    user = await fetchSession(controller.signal)
-  } finally {
-    clearTimeout(timer)
-  }
+  const user = await fetchSessionInTime()
   if (user) rememberSession(queryClient, user)
   else clearSession(queryClient)
   return user
@@ -188,19 +192,23 @@ export function endExpiredSession(queryClient: QueryClient) {
 }
 
 /**
- * The event stream was closed by the server and the browser has stopped
- * retrying: ask `/auth/me` whether the session still stands. A 401 or a
- * suspended account ends the session, which sends the layout to the sign-in
- * page; a check that cannot reach the server (or gets a 5xx) ends nothing.
+ * The event stream was refused and the browser has given it up: ask `/auth/me`
+ * whether the session is over. A 401 or a suspended account ends the session,
+ * which sends the layout to the sign-in page; a check that cannot reach the
+ * server (or gets a 5xx) ends nothing.
+ *
+ * A user it finds is not kept as the session: the answer may arrive after the
+ * reader signed out, and would sign them in again.
  */
-export async function checkSessionAfterStreamClosed(queryClient: QueryClient): Promise<void> {
+export async function isSessionOverAfterStreamClosed(queryClient: QueryClient): Promise<boolean> {
   try {
-    const user = await fetchSession()
-    if (user) rememberSession(queryClient, user)
-    else endExpiredSession(queryClient)
+    if (await fetchSessionInTime()) return false
   } catch {
     // A failed check is not a sign-out.
+    return false
   }
+  endExpiredSession(queryClient)
+  return true
 }
 
 export function useLogin() {

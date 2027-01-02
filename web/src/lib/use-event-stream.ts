@@ -6,7 +6,7 @@ import { applyCampaignUpdated, campaignPayloadOf } from './campaigns'
 import { CALLBACKS_KEY, CDRS_KEY, REPORTS_KEY } from './ledger'
 import type { Monitoring, Presence } from './api'
 import { connectEvents, type AiccEvent, type EventType } from './events'
-import { ALL_BUT_SESSION, checkSessionAfterStreamClosed } from './session'
+import { ALL_BUT_SESSION, isSessionOverAfterStreamClosed } from './session'
 
 /**
  * Refreshes the caches an event invalidates.
@@ -78,7 +78,20 @@ function notify(listener: Listener, event: AiccEvent) {
 }
 
 /**
+ * How long to wait before opening a stream again after `refusals` refusals in a
+ * row: about a second, doubling up to 30 seconds. Up to half of it is taken off
+ * at random, so the pages of a whole floor do not come back at once.
+ */
+function reopenDelayMs(refusals: number): number {
+  return Math.min(1_000 * 2 ** (refusals - 1), 30_000) * (0.5 + Math.random() / 2)
+}
+
+/**
  * Opens the one application-wide event stream and reports its status.
+ *
+ * The browser reconnects a stream that dropped. It gives up on one that was
+ * refused (any answer but 200), so this opens another, for as long as the
+ * session stands. A new stream resumes nothing; `onOpen` reads the snapshots.
  *
  * A SYSTEM_RESET means the client fell outside the server's replay window:
  * every query but the session is invalidated so the UI resyncs from snapshots
@@ -95,33 +108,51 @@ export function useEventStream(enabled: boolean) {
       return
     }
 
+    let close: () => void
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let refusals = 0
+    let isDone = false
+
+    const reopenUnlessOver = async () => {
+      const isOver = await isSessionOverAfterStreamClosed(queryClient)
+      if (isOver || isDone) return
+      refusals++
+      timer = setTimeout(open, reopenDelayMs(refusals))
+    }
+
     // The session is left out of both resyncs. No event changes who is signed
     // in, and a stream that just opened was let in on the same cookie, so
     // asking `/me` again at that moment learns nothing; it was the second
     // `/me` of every page load (#324). Navigating still checks the session.
-    const close = connectEvents({
-      onOpen: () => {
-        setStatus('connected')
-        // Anything fetched before the stream attached may have missed events
-        // in the gap, so snapshots are refetched once the tail is live. This
-        // also covers every reconnect.
-        void queryClient.invalidateQueries(ALL_BUT_SESSION)
-      },
-      onError: () => setStatus('reconnecting'),
-      onClosed: () => void checkSessionAfterStreamClosed(queryClient),
-      onReset: () => void queryClient.invalidateQueries(ALL_BUT_SESSION),
-      onEvent: (event) => {
-        applyToCache(queryClient, event)
-        // Each listener is isolated. Without this a listener that throws takes
-        // the rest of the listeners for that event with it, so a fault in a
-        // secondary panel could starve the softphone's cache updates — the
-        // one thing on this screen that must never stop.
-        for (const listener of listeners.current.get(event.type) ?? []) notify(listener, event)
-        for (const listener of listeners.current.get('*') ?? []) notify(listener, event)
-      },
-    })
+    const open = () => {
+      close = connectEvents({
+        onOpen: () => {
+          refusals = 0
+          setStatus('connected')
+          // Anything fetched before the stream attached may have missed events
+          // in the gap, so snapshots are refetched once the tail is live. This
+          // also covers every reconnect.
+          void queryClient.invalidateQueries(ALL_BUT_SESSION)
+        },
+        onError: () => setStatus('reconnecting'),
+        onClosed: () => void reopenUnlessOver(),
+        onReset: () => void queryClient.invalidateQueries(ALL_BUT_SESSION),
+        onEvent: (event) => {
+          applyToCache(queryClient, event)
+          // Each listener is isolated. Without this a listener that throws takes
+          // the rest of the listeners for that event with it, so a fault in a
+          // secondary panel could starve the softphone's cache updates — the
+          // one thing on this screen that must never stop.
+          for (const listener of listeners.current.get(event.type) ?? []) notify(listener, event)
+          for (const listener of listeners.current.get('*') ?? []) notify(listener, event)
+        },
+      })
+    }
+    open()
 
     return () => {
+      isDone = true
+      clearTimeout(timer)
       close()
       setStatus('offline')
     }
