@@ -425,6 +425,20 @@ func TestAnEchoMarksTheUtteranceThatCut(t *testing.T) {
 		r.final("u2", "可以")
 		r.assertAgreed(t, r.agreesNow(t))
 	})
+	// The same late word, but the cut came before its speech was told: the
+	// reply in progress answers what the caller had said before the question,
+	// and the echo is the utterance that starts next.
+	t.Run("an earlier turn's audio, told late and before the speech", func(t *testing.T) {
+		r := newEchoRig(t, provider.Profile{})
+		r.callerSpoke("u0")
+		r.final("u0", "你说吧。")
+		r.asks(t)
+		r.started()
+		r.cutBy(t, echoprobe.VerdictEcho, "u1")
+		r.final("u1", noise)
+		r.assertEcho(t, 1, r.agreesNow(t), askAgain)
+		r.assertLine(t, 1, "callerTurn=2")
+	})
 	// An engine that cut and reported no speech for it leaves no mark on what
 	// the caller says later.
 	t.Run("the speech never told", func(t *testing.T) {
