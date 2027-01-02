@@ -20,19 +20,50 @@ import (
 func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 type fakeStore struct {
-	mu    sync.Mutex
-	lines []store.TranscriptLine
-	err   error
+	mu      sync.Mutex
+	lines   []store.TranscriptLine
+	byCall  map[uuid.UUID][]store.TranscriptLine
+	err     error
+	lastErr error
 }
 
-func (f *fakeStore) InsertTranscriptLine(_ context.Context, _ uuid.UUID, line store.TranscriptLine) error {
+func (f *fakeStore) InsertTranscriptLine(_ context.Context, callID uuid.UUID, line store.TranscriptLine) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return f.err
 	}
+	// Mirror PostgreSQL's ON CONFLICT (call_id, seq) DO NOTHING so colliding
+	// post-restart seq numbers are dropped silently here as they are in the DB.
+	for _, existing := range f.byCall[callID] {
+		if existing.Seq == line.Seq {
+			return nil
+		}
+	}
+	if f.byCall == nil {
+		f.byCall = map[uuid.UUID][]store.TranscriptLine{}
+	}
+	f.byCall[callID] = append(f.byCall[callID], line)
 	f.lines = append(f.lines, line)
 	return nil
+}
+
+func (f *fakeStore) LastTranscriptSeq(_ context.Context, callID uuid.UUID) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lastErr != nil {
+		return 0, f.lastErr
+	}
+	if f.err != nil {
+		return 0, f.err
+	}
+	maxSeq := 0
+	for _, l := range f.byCall[callID] {
+		if l.Seq > maxSeq {
+			maxSeq = l.Seq
+		}
+	}
+	return maxSeq, nil
 }
 
 func (f *fakeStore) MarkTranscriptHeard(_ context.Context, _ uuid.UUID, seq int, heard string, playedMs *int32) error {
@@ -609,5 +640,101 @@ func TestLinesOfOneTurnKeepTheirHeardMarksApart(t *testing.T) {
 	}
 	if lines[1].Content["heard"] != "NONE" {
 		t.Errorf("the second final reads %v, want NONE", lines[1].Content)
+	}
+}
+
+// A transcript actor created after a restart for a call that already has stored
+// lines must continue numbering from the last stored seq rather than starting
+// at 1 and losing lines to ON CONFLICT DO NOTHING (#1267).
+func TestActorContinuesSeqFromStoredLines(t *testing.T) {
+	t.Parallel()
+	st := &fakeStore{}
+	callID := uuid.Must(uuid.NewV7())
+	answeredAt := time.Now().UTC().Add(-time.Minute)
+
+	// Process 1 writes 8 lines before a restart.
+	firstReg := NewRegistry(st, &fakePub{}, discard())
+	first := firstReg.For(callID, events.CallTypeInbound, answeredAt)
+	for i := 1; i <= 8; i++ {
+		first.Post(final(store.SpeakerCustomer, "before restart"))
+	}
+	firstReg.Close(callID)
+	if got := len(st.all()); got != 8 {
+		t.Fatalf("stored %d lines before restart, want 8", got)
+	}
+
+	// Process 2 starts a fresh registry and actor for the same call.
+	pub := &fakePub{}
+	secondReg := NewRegistry(st, pub, discard())
+	second := secondReg.For(callID, events.CallTypeInbound, answeredAt)
+	second.Post(Line{Speaker: store.SpeakerCustomer, Kind: store.TranscriptKindText,
+		Text: "still speaking", Source: store.TranscriptSourceASR})
+	second.Post(final(store.SpeakerCustomer, "   "))
+	second.Post(Line{Speaker: store.SpeakerCustomer, Kind: store.TranscriptKindText,
+		Text: "first after restart", Source: store.TranscriptSourceASR, IsFinal: true})
+	second.Post(Line{Speaker: store.SpeakerHumanAgent, Kind: store.TranscriptKindText,
+		Text: "second after restart", Source: store.TranscriptSourceASR, IsFinal: true})
+	secondReg.Close(callID)
+
+	lines := st.all()
+	if len(lines) != 10 {
+		t.Fatalf("stored %d lines total, want 10 (none dropped on conflict)", len(lines))
+	}
+	for i, l := range lines {
+		if l.Seq != i+1 {
+			t.Errorf("line %d has seq %d, want %d", i, l.Seq, i+1)
+		}
+	}
+	if lines[8].Content["text"] != "first after restart" || lines[9].Content["text"] != "second after restart" {
+		t.Errorf("post-restart texts = %q, %q", lines[8].Content["text"], lines[9].Content["text"])
+	}
+
+	var publishedSeqs []int
+	for _, ev := range pub.all() {
+		if ev.Type == events.TypeCallTranscript && ev.Payload["isFinal"] == true {
+			seq, _ := ev.Payload["seq"].(int)
+			publishedSeqs = append(publishedSeqs, seq)
+		}
+	}
+	if !reflect.DeepEqual(publishedSeqs, []int{9, 10}) {
+		t.Errorf("published post-restart seqs = %v, want [9 10]", publishedSeqs)
+	}
+}
+
+// A transient error reading LastTranscriptSeq does not stall or drop the live
+// stream, and a later recovery still advances past stored lines (#1267).
+func TestActorRecoversSeqAfterTransientLastSeqError(t *testing.T) {
+	t.Parallel()
+	st := &fakeStore{}
+	callID := uuid.Must(uuid.NewV7())
+	answeredAt := time.Now().UTC().Add(-time.Minute)
+
+	firstReg := NewRegistry(st, &fakePub{}, discard())
+	first := firstReg.For(callID, events.CallTypeInbound, answeredAt)
+	for i := 1; i <= 5; i++ {
+		first.Post(final(store.SpeakerCustomer, "before"))
+	}
+	firstReg.Close(callID)
+
+	st.mu.Lock()
+	st.lastErr = context.DeadlineExceeded
+	st.mu.Unlock()
+
+	pub := &fakePub{}
+	secondReg := NewRegistry(st, pub, discard())
+	second := secondReg.For(callID, events.CallTypeInbound, answeredAt)
+	second.Post(final(store.SpeakerCustomer, "while db read fails"))
+	waitForEvents(t, pub, 1)
+
+	st.mu.Lock()
+	st.lastErr = nil
+	st.mu.Unlock()
+
+	second.Post(final(store.SpeakerCustomer, "after db recovers"))
+	secondReg.Close(callID)
+
+	lines := st.all()
+	if len(lines) != 6 || lines[5].Seq != 6 || lines[5].Content["text"] != "after db recovers" {
+		t.Fatalf("stored lines = %+v, want 6 lines ending with seq 6 'after db recovers'", lines)
 	}
 }

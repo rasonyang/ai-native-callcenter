@@ -208,7 +208,23 @@ func (t *Tap) Attach(callID uuid.UUID, agentID, partyID *uuid.UUID, channelID, l
 
 	// The token identifies this attachment, not the channel: a re-attach after
 	// a stream that never came gets one of its own.
-	if err := t.sw.StartAudioStream(channelID, dialURL, t.rateHz, ""); err != nil {
+	err = t.sw.StartAudioStream(channelID, dialURL, t.rateHz, "")
+	if err != nil && !replaced && !errors.Is(err, esl.ErrTimeout) && !errors.Is(err, esl.ErrDown) {
+		// After an application restart, mod_audio_stream keeps the previous
+		// process's media bug attached after its WebSocket drops
+		// (CONNECTION_DROPPED does not close the bug), so start fails with
+		// "bug already attached". Stopping clears that orphaned bug and
+		// returns +OK only when one was present; a vanished channel refuses
+		// stop too (#1267).
+		if cur, ok := t.currentKey(channelID); ok && cur == key {
+			if stopErr := t.sw.StopAudioStream(channelID); stopErr == nil {
+				if cur, ok := t.currentKey(channelID); ok && cur == key {
+					err = t.sw.StartAudioStream(channelID, dialURL, t.rateHz, "")
+				}
+			}
+		}
+	}
+	if err != nil {
 		if errors.Is(err, esl.ErrTimeout) {
 			t.srv.Expect(token, claim)
 			t.log.Warn("transcription tap sent, not confirmed",

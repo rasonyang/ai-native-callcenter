@@ -846,3 +846,328 @@ func TestAdoptLiveChannelsReportsHowLongAgoAChannelWasRead(t *testing.T) {
 		}
 	}
 }
+
+// An outside caller who reached an agent through a queue was transferred into
+// the aicc context without aicc_call_type. After a restart, adoption must
+// still classify them as INBOUND (by the absence of aicc_extension, not by
+// Caller-Context), re-attach the transcription tap on the agent's leg, record
+// the call as INBOUND, and give the agent after-call work when it ends (#1267).
+func TestAnAdoptedQueueCallKeepsItsTypeTapAndAfterCallWork(t *testing.T) {
+	t.Parallel()
+	const customerNumber = "13800138000"
+
+	for _, tc := range []struct {
+		name        string
+		caller      map[string]string
+		wantType    events.CallType
+		wantTap     bool
+		wantWrapUp  bool
+		callerEnded string
+	}{
+		{
+			name: "outside caller through a queue after a bot",
+			caller: map[string]string{
+				"Call-Direction":            "inbound",
+				"Caller-Context":            "aicc",
+				"Caller-ANI":                customerNumber,
+				"Caller-Destination-Number": "7000",
+				"variable_aicc_did":         "95099",
+				"variable_aicc_language":    "en",
+				"variable_aicc_bot_started": "true",
+				"variable_aicc_queue":       "support-en",
+			},
+			wantType:    events.CallTypeInbound,
+			wantTap:     true,
+			wantWrapUp:  true,
+			callerEnded: "inbound",
+		},
+		{
+			name: "outside caller through a queue straight from the DID",
+			caller: map[string]string{
+				"Call-Direction":            "inbound",
+				"Caller-Context":            "aicc",
+				"Caller-ANI":                customerNumber,
+				"Caller-Destination-Number": "7000",
+				"variable_aicc_did":         "95099",
+				"variable_aicc_language":    "en",
+				"variable_aicc_queue":       "support-en",
+			},
+			wantType:    events.CallTypeInbound,
+			wantTap:     true,
+			wantWrapUp:  true,
+			callerEnded: "inbound",
+		},
+		{
+			name: "control: agent phone dialling the queue with INTERNAL stamp",
+			caller: map[string]string{
+				"Call-Direction":            "inbound",
+				"Caller-Context":            "aicc",
+				"Caller-ANI":                otherExtension,
+				"Caller-Destination-Number": "7000",
+				"variable_aicc_extension":   otherExtension,
+				"variable_aicc_call_type":   string(events.CallTypeInternal),
+				"variable_aicc_queue":       "support-en",
+			},
+			wantType:    events.CallTypeInternal,
+			wantTap:     false,
+			wantWrapUp:  false,
+			callerEnded: "inbound",
+		},
+		{
+			name: "control: agent phone dialling the queue without call type stamp",
+			caller: map[string]string{
+				"Call-Direction":            "inbound",
+				"Caller-Context":            "aicc",
+				"Caller-ANI":                otherExtension,
+				"Caller-Destination-Number": "7000",
+				"variable_aicc_extension":   otherExtension,
+				"variable_aicc_queue":       "support-en",
+			},
+			wantType:    events.CallTypeInternal,
+			wantTap:     false,
+			wantWrapUp:  false,
+			callerEnded: "inbound",
+		},
+		{
+			name: "control: AI outbound customer handed to a queue",
+			caller: map[string]string{
+				"Call-Direction":            "outbound",
+				"Caller-Context":            "aicc",
+				"Caller-ANI":                "95099",
+				"Caller-Destination-Number": "7000",
+				"variable_aicc_did":         "95099",
+				"variable_aicc_language":    "en",
+				"variable_aicc_placed_by":   PlacedByDialAI,
+				"variable_aicc_placed_to":   customerNumber,
+				"variable_aicc_queue":       "support-en",
+			},
+			wantType:    events.CallTypeOutbound,
+			wantTap:     true,
+			wantWrapUp:  true,
+			callerEnded: "outbound",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, agentFirst := range []bool{false, true} {
+				orderName := "caller listed first"
+				if agentFirst {
+					orderName = "agent listed first"
+				}
+				t.Run(orderName, func(t *testing.T) {
+					t.Parallel()
+					callID := uuid.Must(uuid.NewV7())
+					callerID, agentChanID := uuid.NewString(), uuid.NewString()
+					caller := map[string]string{
+						"Unique-ID":                    callerID,
+						"Other-Leg-Unique-ID":          agentChanID,
+						"Answer-State":                 "answered",
+						"Caller-Channel-Created-Time":  "1760000000000000",
+						"Caller-Channel-Answered-Time": "1760000001000000",
+						"Caller-Channel-Bridged-Time":  "1760000005000000",
+						"variable_aicc_call_id":        callID.String(),
+					}
+					maps.Copy(caller, tc.caller)
+					agent := map[string]string{
+						"Unique-ID":                       agentChanID,
+						"Other-Leg-Unique-ID":             callerID,
+						"Call-Direction":                  "outbound",
+						"Caller-Context":                  "aicc",
+						"Caller-ANI":                      caller["Caller-ANI"],
+						"Caller-Destination-Number":       agentExtension,
+						"Answer-State":                    "answered",
+						"Caller-Channel-Created-Time":     "1760000003000000",
+						"Caller-Channel-Answered-Time":    "1760000005000000",
+						"Caller-Channel-Bridged-Time":     "1760000005000000",
+						"variable_aicc_call_id":           callID.String(),
+						"variable_dialed_user":            agentExtension,
+						"variable_cc_member_session_uuid": callerID,
+						"variable_cc_queue":               "support-en",
+						"variable_cc_agent":               agentCallcenterName,
+					}
+					dumps := []map[string]string{caller, agent}
+					if agentFirst {
+						dumps = []map[string]string{agent, caller}
+					}
+
+					var rows []string
+					byID := make(map[string]string, len(dumps))
+					for _, d := range dumps {
+						id := d["Unique-ID"]
+						rows = append(rows, `{"uuid":"`+id+`","callstate":"ACTIVE","application":"bridge","created_epoch":"1760000000"}`)
+						byID[id] = jsonOf(t, d)
+					}
+					listing := fmt.Sprintf(`{"row_count":%d,"rows":[%s]}`, len(rows), strings.Join(rows, ","))
+					cmd := &fakeCommander{up: true, replyFor: func(cmd string) (string, error) {
+						switch {
+						case cmd == "show channels as json":
+							return listing, nil
+						case strings.HasPrefix(cmd, "uuid_dump "):
+							if payload, ok := byID[strings.Fields(cmd)[1]]; ok {
+								return payload, nil
+							}
+							return "-ERR No such channel!", nil
+						}
+						return "", nil
+					}}
+
+					agents := &presenceCalls{}
+					registry := NewRegistry(nullPublisher{})
+					t.Cleanup(registry.Shutdown)
+					c := NewCoordinator(registry, NewAdapter(cmd, "aicc.test"), agents, nullPublisher{})
+					taps := newRecordingTapper()
+					transcripts := newRecordingTranscripts()
+					c.AttachTaps(taps)
+					c.AttachTranscripts(transcripts)
+
+					if _, err := c.AdoptLiveChannels(t.Context()); err != nil {
+						t.Fatalf("AdoptLiveChannels: %v", err)
+					}
+
+					snap, err := registry.Snapshot(callID)
+					if err != nil {
+						t.Fatalf("snapshot: %v", err)
+					}
+					if snap.CallType != tc.wantType {
+						t.Errorf("adopted callType = %q, want %q", snap.CallType, tc.wantType)
+					}
+					attached, _, _, _ := taps.snapshot()
+					if tc.wantTap {
+						if len(attached) != 1 || attached[0] != agentChanID {
+							t.Errorf("tapped channels = %v, want [%s]", attached, agentChanID)
+						}
+						if _, started := transcripts.forCall(callID); !started {
+							t.Error("transcript actor was not started for the tapped call")
+						}
+					} else {
+						if len(attached) != 0 {
+							t.Errorf("tapped channels = %v, want none", attached)
+						}
+						if _, started := transcripts.forCall(callID); started {
+							t.Error("transcript actor was started for an INTERNAL call")
+						}
+					}
+
+					cdr := newAssembler(t, &memoryLedger{}, staticQueues{}).assemble(t.Context(), snap)
+					if cdr.CallType != string(tc.wantType) {
+						t.Errorf("CDR callType = %q, want %q", cdr.CallType, tc.wantType)
+					}
+
+					// Ending the call after the restart gives after-call work iff non-INTERNAL.
+					c.Handle(t.Context(), raw("CHANNEL_HANGUP_COMPLETE", agentChanID, "outbound", nil))
+					c.Handle(t.Context(), raw("CHANNEL_HANGUP_COMPLETE", callerID, tc.callerEnded, nil))
+					wrapped := agents.wrappedUp()
+					if tc.wantWrapUp {
+						if len(wrapped) != 1 || wrapped[0] != testAgentID {
+							t.Errorf("after-call work = %v, want [%s]", wrapped, testAgentID)
+						}
+					} else if len(wrapped) != 0 {
+						t.Errorf("after-call work = %v, want none", wrapped)
+					}
+				})
+			}
+		})
+	}
+}
+
+// An ESL reconnect without a restart sees legs the registry already owns and
+// already bridged; the tap stays attached once and is not attached a second
+// time (#1267).
+func TestAnESLReconnectWithoutRestartKeepsOneTap(t *testing.T) {
+	t.Parallel()
+	callID := uuid.Must(uuid.NewV7())
+	callerID, agentChanID := uuid.NewString(), uuid.NewString()
+	callerDump := map[string]string{
+		"Unique-ID":                    callerID,
+		"Other-Leg-Unique-ID":          agentChanID,
+		"Call-Direction":               "inbound",
+		"Caller-Context":               "aicc",
+		"Caller-ANI":                   "13800138000",
+		"Caller-Destination-Number":    "7000",
+		"Answer-State":                 "answered",
+		"Caller-Channel-Created-Time":  "1760000000000000",
+		"Caller-Channel-Answered-Time": "1760000001000000",
+		"Caller-Channel-Bridged-Time":  "1760000005000000",
+		"variable_aicc_call_id":        callID.String(),
+		"variable_aicc_did":            "95099",
+		"variable_aicc_language":       "en",
+	}
+	agentDump := map[string]string{
+		"Unique-ID":                       agentChanID,
+		"Other-Leg-Unique-ID":             callerID,
+		"Call-Direction":                  "outbound",
+		"Caller-Context":                  "aicc",
+		"Caller-ANI":                      "13800138000",
+		"Caller-Destination-Number":       agentExtension,
+		"Answer-State":                    "answered",
+		"Caller-Channel-Created-Time":     "1760000003000000",
+		"Caller-Channel-Answered-Time":    "1760000005000000",
+		"Caller-Channel-Bridged-Time":     "1760000005000000",
+		"variable_aicc_call_id":           callID.String(),
+		"variable_dialed_user":            agentExtension,
+		"variable_cc_member_session_uuid": callerID,
+		"variable_cc_queue":               "support-en",
+		"variable_cc_agent":               agentCallcenterName,
+	}
+	listing := fmt.Sprintf(`{"row_count":2,"rows":[`+
+		`{"uuid":"%s","callstate":"ACTIVE","application":"bridge","created_epoch":"1760000000"},`+
+		`{"uuid":"%s","callstate":"ACTIVE","application":"bridge","created_epoch":"1760000003"}]}`,
+		callerID, agentChanID)
+	byID := map[string]string{callerID: jsonOf(t, callerDump), agentChanID: jsonOf(t, agentDump)}
+	cmd := &fakeCommander{up: true, replyFor: func(cmd string) (string, error) {
+		switch {
+		case cmd == "show channels as json":
+			return listing, nil
+		case strings.HasPrefix(cmd, "uuid_dump "):
+			if payload, ok := byID[strings.Fields(cmd)[1]]; ok {
+				return payload, nil
+			}
+			return "-ERR No such channel!", nil
+		}
+		return "", nil
+	}}
+
+	registry := NewRegistry(nullPublisher{})
+	t.Cleanup(registry.Shutdown)
+	c := NewCoordinator(registry, NewAdapter(cmd, "aicc.test"), &presenceCalls{}, nullPublisher{})
+	taps := newRecordingTapper()
+	c.AttachTaps(taps)
+
+	ctx := t.Context()
+	c.Handle(ctx, raw("CHANNEL_CREATE", callerID, "inbound", map[string]string{
+		"Caller-Context": "public", "Caller-ANI": "13800138000",
+		"variable_aicc_call_id": callID.String(), "variable_aicc_did": "95099", "variable_aicc_language": "en",
+	}))
+	c.Handle(ctx, raw("CHANNEL_ANSWER", callerID, "inbound", map[string]string{
+		"Caller-Context": "public", "variable_aicc_call_id": callID.String(),
+	}))
+	c.Handle(ctx, raw("CHANNEL_CREATE", agentChanID, "outbound", map[string]string{
+		"Caller-Context": "aicc", "variable_dialed_user": agentExtension,
+		"variable_cc_member_session_uuid": callerID, "variable_aicc_call_id": callID.String(),
+	}))
+	c.Handle(ctx, raw("CHANNEL_ANSWER", agentChanID, "outbound", map[string]string{
+		"variable_aicc_call_id": callID.String(),
+	}))
+	c.Handle(ctx, raw("CHANNEL_BRIDGE", agentChanID, "outbound", map[string]string{
+		"Other-Leg-Unique-ID": callerID, "variable_aicc_call_id": callID.String(),
+	}))
+
+	if attached, _, _, _ := taps.snapshot(); len(attached) != 1 || attached[0] != agentChanID {
+		t.Fatalf("before reconnect tapped = %v, want [%s]", attached, agentChanID)
+	}
+
+	if _, err := c.AdoptLiveChannels(ctx); err != nil {
+		t.Fatalf("AdoptLiveChannels: %v", err)
+	}
+
+	if attached, _, _, _ := taps.snapshot(); len(attached) != 1 || attached[0] != agentChanID {
+		t.Errorf("after reconnect tapped = %v, want a single tap on %s", attached, agentChanID)
+	}
+	snap, err := registry.Snapshot(callID)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap.CallType != events.CallTypeInbound {
+		t.Errorf("callType after reconnect = %q, want INBOUND", snap.CallType)
+	}
+}

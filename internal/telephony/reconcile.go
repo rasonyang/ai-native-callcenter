@@ -621,28 +621,39 @@ func adoptedCallType(d dumped) (events.CallType, bool) {
 // adoptedCallTypeOf reads a calling leg's type from a dump taken after the
 // dialplan has run. aicc_internal exports INTERNAL on every calling channel it
 // routes to an extension, including an outside caller sent straight to a phone
-// and a customer sent on to one after being dialled. Live, the type is read at
-// CHANNEL_CREATE before that stamp; here the leg's own managed-phone mark
-// (aicc_extension), direction, and the dialled number's marks (aicc_did,
-// aicc_destination) tell the internal call from the other two.
+// and a customer sent on to one after being dialled, and a transfer to a queue
+// moves an outside caller out of the public context without stamping
+// aicc_call_type (#1267). Live, the type is read at CHANNEL_CREATE before
+// either happens; here the leg's own managed-phone mark (aicc_extension),
+// direction, and the dialled number's marks (aicc_did, aicc_destination) tell
+// the internal call from the other two.
 func adoptedCallTypeOf(ev SwitchEvent) events.CallType {
 	switch events.CallType(ev.Raw.Variable(VarCallTypeBefore)) {
 	case events.CallTypeInbound, events.CallTypeOutbound, events.CallTypeInternal:
 		return events.CallType(ev.Raw.Variable(VarCallTypeBefore))
 	}
-	if events.CallType(ev.CallTypeHint) != events.CallTypeInternal {
-		return callTypeOf(ev)
-	}
-	if ev.Raw.Variable("aicc_extension") != "" {
+	switch events.CallType(ev.CallTypeHint) {
+	case events.CallTypeInbound, events.CallTypeOutbound:
+		return events.CallType(ev.CallTypeHint)
+	case events.CallTypeInternal:
+		if ev.Raw.Variable("aicc_extension") != "" {
+			return events.CallTypeInternal
+		}
+		if ev.Direction == DirectionInbound {
+			return events.CallTypeInbound
+		}
+		if ev.Raw.Variable("aicc_did") != "" || ev.Raw.Variable("aicc_destination") != "" {
+			return events.CallTypeOutbound
+		}
 		return events.CallTypeInternal
 	}
 	if ev.Direction == DirectionInbound {
+		if ev.Raw.Variable("aicc_extension") != "" {
+			return events.CallTypeInternal
+		}
 		return events.CallTypeInbound
 	}
-	if ev.Raw.Variable("aicc_did") != "" || ev.Raw.Variable("aicc_destination") != "" {
-		return events.CallTypeOutbound
-	}
-	return events.CallTypeInternal
+	return events.CallTypeOutbound
 }
 
 // AdoptLiveChannels asks the switch what it holds and brings the registry up

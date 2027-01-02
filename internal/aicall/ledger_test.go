@@ -86,6 +86,18 @@ func (f *fakeTranscripts) InsertTranscriptLine(_ context.Context, callID uuid.UU
 	return nil
 }
 
+func (f *fakeTranscripts) LastTranscriptSeq(_ context.Context, callID uuid.UUID) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	maxSeq := 0
+	for _, l := range f.lines[callID] {
+		if l.Seq > maxSeq {
+			maxSeq = l.Seq
+		}
+	}
+	return maxSeq, nil
+}
+
 func (f *fakeTranscripts) MarkTranscriptHeard(_ context.Context, callID uuid.UUID, seq int, heard string, playedMs *int32) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -145,4 +145,11 @@ func TestMarkTranscriptHeardAndTwoBotLinesOfOneTurn(t *testing.T) {
 	if _, ok := lines[2].Content["playedMs"]; ok {
 		t.Errorf("NONE row reads %v, want the stale playedMs removed", lines[2].Content)
 	}
+
+	if last, err := ledger.LastTranscriptSeq(ctx, callID); err != nil || last != 4 {
+		t.Errorf("LastTranscriptSeq(populated) = (%d, %v), want (4, nil)", last, err)
+	}
+	if last, err := ledger.LastTranscriptSeq(ctx, uuid.Must(uuid.NewV7())); err != nil || last != 0 {
+		t.Errorf("LastTranscriptSeq(empty) = (%d, %v), want (0, nil)", last, err)
+	}
 }

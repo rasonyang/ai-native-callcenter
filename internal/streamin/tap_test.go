@@ -855,3 +855,153 @@ func TestALateStreamAfterTheGraceGaveUpIsStillOwned(t *testing.T) {
 		t.Errorf("stopped %v, want the late stream stopped by the detach", stopped)
 	}
 }
+
+// orphanedBugSwitch models mod_audio_stream's per-channel MY_BUG_NAME state
+// after an application restart: CONNECTION_DROPPED leaves the previous process's
+// media bug attached, so uuid_audio_stream start fails with -ERR Operation
+// Failed until uuid_audio_stream stop clears it (#1267).
+type orphanedBugSwitch struct {
+	mu          sync.Mutex
+	hasBug      bool
+	channelGone bool
+	startCalls  int
+	stopCalls   int
+	started     []string
+	stopped     []string
+	dialURLs    map[string]string
+}
+
+func (s *orphanedBugSwitch) StartAudioStream(channelID, wsURL string, _ int, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.startCalls++
+	if s.channelGone || s.hasBug {
+		return errors.New("uuid_audio_stream: -ERR Operation Failed")
+	}
+	s.hasBug = true
+	if s.dialURLs == nil {
+		s.dialURLs = map[string]string{}
+	}
+	s.dialURLs[channelID] = wsURL
+	s.started = append(s.started, channelID)
+	return nil
+}
+
+func (s *orphanedBugSwitch) StopAudioStream(channelID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopCalls++
+	if s.channelGone || !s.hasBug {
+		return errors.New("uuid_audio_stream: -ERR Operation Failed")
+	}
+	s.hasBug = false
+	s.stopped = append(s.stopped, channelID)
+	return nil
+}
+
+func (s *orphanedBugSwitch) PauseAudioStream(string) error  { return nil }
+func (s *orphanedBugSwitch) ResumeAudioStream(string) error { return nil }
+func (s *orphanedBugSwitch) IsUp() bool                     { return true }
+
+// After a restart, the switch can still hold the previous process's audio
+// stream bug on an adopted agent leg. Attach stops that orphaned bug and
+// retries once, while leaving a normal first attach and a vanished channel
+// untouched (#1267).
+func TestAttachClearsOrphanedStreamAfterRestart(t *testing.T) {
+	t.Parallel()
+	newTapWithSwitch := func(t *testing.T, sw SwitchTap) (*Tap, *Server, uuid.UUID, *statePub) {
+		t.Helper()
+		pub := &statePub{}
+		reg := transcript.NewRegistry(nil, pub, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		callID := uuid.Must(uuid.NewV7())
+		reg.For(callID, "INBOUND", time.Now())
+		t.Cleanup(func() { reg.Close(callID) })
+
+		srv, err := New(Config{
+			Addr: "127.0.0.1:0", Secret: []byte("k"),
+			NewSession:  func() (transcribe.Session, error) { return newStallSession(), nil },
+			Transcripts: recordingTranscripts{reg: reg, callID: callID},
+			Logger:      nopLogger{},
+		})
+		if err != nil {
+			t.Fatalf("new: %v", err)
+		}
+		if err := srv.Start(); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		t.Cleanup(func() { _ = srv.Stop(context.Background()) })
+		tap := NewTap(srv, sw, "ws://"+srv.Addr()+StreamPath, 24000, time.Minute, nopLogger{})
+		return tap, srv, callID, pub
+	}
+
+	t.Run("orphaned bug from previous process is stopped and retried", func(t *testing.T) {
+		t.Parallel()
+		sw := &orphanedBugSwitch{hasBug: true}
+		tap, srv, callID, pub := newTapWithSwitch(t, sw)
+
+		tap.Attach(callID, nil, nil, "chan-a", "en")
+
+		sw.mu.Lock()
+		startCalls, stopCalls := sw.startCalls, sw.stopCalls
+		started, stopped := append([]string(nil), sw.started...), append([]string(nil), sw.stopped...)
+		wsURL := sw.dialURLs["chan-a"]
+		sw.mu.Unlock()
+
+		if startCalls != 2 || stopCalls != 1 {
+			t.Fatalf("startCalls=%d stopCalls=%d, want 2 starts and 1 stop", startCalls, stopCalls)
+		}
+		if len(stopped) != 1 || stopped[0] != "chan-a" || len(started) != 1 || started[0] != "chan-a" {
+			t.Fatalf("stopped=%v started=%v, want chan-a stopped once then started once", stopped, started)
+		}
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err != nil {
+			t.Fatalf("the re-attached stream could not connect: %v", err)
+		}
+		defer conn.Close()
+		waitUntil(t, func() bool { return pub.has("LIVE") }, "re-attached stream to go LIVE")
+		if srv.isExpectingAny() {
+			t.Error("connect-grace watchdog remained armed after stream connected")
+		}
+	})
+
+	t.Run("vanished channel fails stop and does not retry start", func(t *testing.T) {
+		t.Parallel()
+		sw := &orphanedBugSwitch{channelGone: true}
+		tap, srv, callID, _ := newTapWithSwitch(t, sw)
+
+		tap.Attach(callID, nil, nil, "chan-a", "en")
+
+		sw.mu.Lock()
+		startCalls, stopCalls := sw.startCalls, sw.stopCalls
+		sw.mu.Unlock()
+
+		if startCalls != 1 {
+			t.Errorf("startCalls = %d, want 1 when stop also failed", startCalls)
+		}
+		if stopCalls != 1 {
+			t.Errorf("stopCalls = %d, want 1 probe stop", stopCalls)
+		}
+		if _, ok := tap.currentKey("chan-a"); ok {
+			t.Error("failed attach left attachment tracked")
+		}
+		if srv.isExpectingAny() {
+			t.Error("failed attach armed a connect-grace watchdog")
+		}
+	})
+
+	t.Run("normal live call starts cleanly without stopping", func(t *testing.T) {
+		t.Parallel()
+		sw := &orphanedBugSwitch{hasBug: false}
+		tap, _, callID, _ := newTapWithSwitch(t, sw)
+
+		tap.Attach(callID, nil, nil, "chan-a", "en")
+
+		sw.mu.Lock()
+		startCalls, stopCalls := sw.startCalls, sw.stopCalls
+		sw.mu.Unlock()
+
+		if startCalls != 1 || stopCalls != 0 {
+			t.Errorf("startCalls=%d stopCalls=%d, want 1 start and 0 stops", startCalls, stopCalls)
+		}
+	})
+}

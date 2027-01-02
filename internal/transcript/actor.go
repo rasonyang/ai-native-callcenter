@@ -35,9 +35,10 @@ type Publisher interface {
 	Publish(ctx context.Context, ev events.Event, scope events.Scope) events.Event
 }
 
-// Store is the slice of the ledger this package writes to.
+// Store is the slice of the ledger this package reads and writes.
 type Store interface {
 	InsertTranscriptLine(ctx context.Context, callID uuid.UUID, line store.TranscriptLine) error
+	LastTranscriptSeq(ctx context.Context, callID uuid.UUID) (int, error)
 	MarkTranscriptHeard(ctx context.Context, callID uuid.UUID, seq int, heard string, playedMs *int32) error
 }
 
@@ -156,8 +157,11 @@ type Actor struct {
 	agentIDs []uuid.UUID
 	involved events.Involved
 
-	// seq is owned by the actor goroutine alone. No lock, by construction.
-	seq int
+	// seq and seqLoaded are owned by the actor goroutine alone. No lock, by
+	// construction. seqLoaded records whether seq has been seeded from any
+	// lines already stored for this call before a restart (#1267).
+	seq       int
+	seqLoaded bool
 
 	// latestReactionStartedAt is the newest production start stored for
 	// something that can answer caller speech: a tool call, or a bot turn.
@@ -409,6 +413,21 @@ func (a *Actor) handle(line Line) {
 			maps.Copy(content, heardPatch(mark.PlayedMs))
 			a.markedLines[key] = true
 			delete(a.pendingMarks, key)
+		}
+	}
+
+	if a.store != nil && !a.seqLoaded {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		last, err := a.store.LastTranscriptSeq(ctx, a.callID)
+		cancel()
+		if err != nil {
+			a.log.Error("could not read last transcript seq",
+				"callId", a.callID, "error", err)
+		} else {
+			if last > a.seq {
+				a.seq = last
+			}
+			a.seqLoaded = true
 		}
 	}
 
