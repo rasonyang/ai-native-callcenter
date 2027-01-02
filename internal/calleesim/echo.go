@@ -23,9 +23,10 @@ type echoPath struct {
 	openAt time.Time // the echo is silent before it
 
 	mu sync.Mutex
-	// heard are the frames not sent back yet. The oldest waits until it is
-	// delay old; from then on one leaves per tick, so the delay stays what it
-	// was at the start whatever the arrival jitter, until none is left.
+	// heard are the frames not sent back yet. The first waits until it is delay
+	// old; from then on one leaves per tick, which the arrival jitter does not
+	// move, but none a whole frame early: a frame lost on the way leaves a gap
+	// and not a shorter delay.
 	heard     []heardFrame
 	isRunning bool
 	// own says, for each frame queued on the session and not yet sent, whether
@@ -79,7 +80,11 @@ func (e *echoPath) mixLocked(frame []byte, now time.Time) []byte {
 		e.isRunning = false
 		return frame
 	}
-	if !e.isRunning && now.Before(e.heard[0].at.Add(e.delay)) {
+	due := e.heard[0].at.Add(e.delay)
+	if e.isRunning {
+		due = due.Add(-voice.FrameDuration)
+	}
+	if now.Before(due) {
 		return frame
 	}
 	e.isRunning = true

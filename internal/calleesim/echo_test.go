@@ -63,6 +63,39 @@ func TestTheEchoComesBackLateAndQuieter(t *testing.T) {
 	}
 }
 
+// A trunk that loses a frame now and then does not shorten the delay: the
+// measurement under test takes an echo whose delay walks for somebody talking.
+func TestTheEchoKeepsItsDelayOverLostFrames(t *testing.T) {
+	const law, delay = media.LawMu, 400
+	start := time.Unix(1_000_000, 0)
+	e := newEchoPath(law, &Echo{DelayMs: delay}, start)
+	sent := 0
+	for k := range 1000 {
+		at := start.Add(time.Duration(k) * 20 * time.Millisecond)
+		// The level says which frame it is.
+		level := func(k int) float64 { return float64(500 + 300*(k%50)) }
+		if k%25 != 24 {
+			e.hear(toneFrame(law, int16(level(k))), at)
+		}
+		got := e.mixLocked(nil, at)
+		if got == nil {
+			continue
+		}
+		sent++
+		rms := frameRMS(law, got)
+		isOnTime := false
+		for late := delay/20 - 1; late <= delay/20; late++ {
+			isOnTime = isOnTime || math.Abs(rms-level(k-late)) < 0.05*level(k-late)
+		}
+		if !isOnTime {
+			t.Fatalf("tick %d: level %.0f is not the frame heard %d ms before", k, rms, delay)
+		}
+	}
+	if sent < 900 {
+		t.Errorf("%d frames sent back, want at least 900", sent)
+	}
+}
+
 func TestTheEchoIsSilentBeforeItsStart(t *testing.T) {
 	const law = media.LawMu
 	start := time.Unix(1_000_000, 0)
