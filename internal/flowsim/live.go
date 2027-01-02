@@ -27,11 +27,13 @@ const (
 	// DefaultBotModel plays the bot: the flagship Qwen text tier, the nearest
 	// text model to the qwen realtime deployment (owner decision, issue #85).
 	DefaultBotModel = "qwen-plus"
-	// DefaultCallerModel plays the caller: the cheapest Qwen text tier. The
-	// caller only has to stay in a short persona and say one or two sentences,
-	// which does not need the bot's model, and it is called as often as the
-	// bot is.
-	DefaultCallerModel = "qwen-turbo"
+	// DefaultCallerModel plays the caller. It is the bot's model rather than
+	// the cheapest tier: the alias "qwen-turbo" answers 404 model_not_found on
+	// some accounts and hosts, which stopped every tier 2 run at its first
+	// request, and the dated versions that replace it differ per host (#1251).
+	// The caller only has to stay in a short persona, but a run that cannot
+	// start costs more than the difference.
+	DefaultCallerModel = "qwen-plus"
 
 	// chatPath is DashScope's OpenAI-compatible chat API under the host the
 	// qwen realtime profile already names.
@@ -68,7 +70,7 @@ func ResolveLive(getenv func(string) string, endpointFlag, botFlag, callerFlag s
 
 	source := firstNonEmpty(endpointFlag, getenv(EnvEndpoint))
 	if source == "" {
-		if configured := getenv("AICC_PROVIDER_ENDPOINT"); strings.Contains(configured, "dashscope") {
+		if configured := getenv("AICC_PROVIDER_ENDPOINT"); isQwenHost(configured) {
 			source = configured
 		} else {
 			source = profile.Endpoint
@@ -84,6 +86,19 @@ func ResolveLive(getenv func(string) string, endpointFlag, botFlag, callerFlag s
 		BotModel:    firstNonEmpty(botFlag, getenv(EnvBotModel), DefaultBotModel),
 		CallerModel: firstNonEmpty(callerFlag, getenv(EnvCallerModel), DefaultCallerModel),
 	}, nil
+}
+
+// isQwenHost says whether a configured provider endpoint is one of the Qwen
+// hosts: an endpoint naming a DashScope host, including a proxy in front of
+// one, and a workspace deployment, which is a
+// <workspace>.<region>.maas.aliyuncs.com host. The workspace host does not
+// carry the word "dashscope", so matching on that name alone left the
+// workspace deployment to fall back to the public host without saying so
+// (#1251). The match stays narrow: another Aliyun host, such as a self-hosted
+// pai-eas engine, is another provider, and its endpoint is left alone because
+// its key is not ours to spend on a chat call.
+func isQwenHost(endpoint string) bool {
+	return strings.Contains(endpoint, "dashscope") || strings.Contains(endpoint, ".maas.aliyuncs.com")
 }
 
 // chatBase turns an endpoint into the chat API base. An endpoint that already

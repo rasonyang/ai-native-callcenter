@@ -43,18 +43,44 @@ func TestResolveLiveEndpointAndModels(t *testing.T) {
 		env      map[string]string
 		flag     string
 		wantBase string
+		wantErr  bool
 	}{
-		{"qwen profile host", base, "", "https://dashscope.aliyuncs.com/compatible-mode/v1"},
-		{"provider endpoint on dashscope", with(map[string]string{"AICC_PROVIDER_ENDPOINT": "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime"}), "",
-			"https://dashscope-intl.aliyuncs.com/compatible-mode/v1"},
-		{"provider endpoint elsewhere is ignored", with(map[string]string{"AICC_PROVIDER_ENDPOINT": "wss://api.openai.com/v1/realtime"}), "",
-			"https://dashscope.aliyuncs.com/compatible-mode/v1"},
-		{"env override", with(map[string]string{EnvEndpoint: "https://example.test/x/v1"}), "", "https://example.test/x/v1"},
-		{"flag beats env", with(map[string]string{EnvEndpoint: "https://example.test/x/v1"}), "http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1"},
+		{name: "qwen profile host", env: base,
+			wantBase: "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+		{name: "provider endpoint on dashscope", env: with(map[string]string{"AICC_PROVIDER_ENDPOINT": "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime"}),
+			wantBase: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"},
+		{name: "provider endpoint elsewhere is ignored", env: with(map[string]string{"AICC_PROVIDER_ENDPOINT": "wss://api.openai.com/v1/realtime"}),
+			wantBase: "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+		// A workspace deployment is a <workspace>.<region>.maas.aliyuncs.com
+		// host, which carries no "dashscope" in it. Matching on that word alone
+		// sent the run to the public host without saying so (#1251).
+		{name: "provider endpoint on a workspace host", env: with(map[string]string{"AICC_PROVIDER_ENDPOINT": "wss://ws-abc123.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"}),
+			wantBase: "https://ws-abc123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"},
+		// The match is on the endpoint's name, not on its parsed host, so an
+		// endpoint that names a DashScope host without a scheme still reaches
+		// chatBase and fails there, instead of silently falling back.
+		{name: "provider endpoint on dashscope without a scheme", env: with(map[string]string{"AICC_PROVIDER_ENDPOINT": "dashscope-intl.aliyuncs.com/api-ws/v1/realtime"}),
+			wantErr: true},
+		{name: "provider endpoint on a dashscope proxy", env: with(map[string]string{"AICC_PROVIDER_ENDPOINT": "wss://dashscope.proxy.example.net/api-ws/v1/realtime"}),
+			wantBase: "https://dashscope.proxy.example.net/compatible-mode/v1"},
+		// Another Aliyun host is another provider: a self-hosted pai-eas engine
+		// is not Qwen, so the run keeps the qwen profile's host.
+		{name: "provider endpoint on another aliyun host is ignored", env: with(map[string]string{"AICC_PROVIDER_ENDPOINT": "wss://123.cn-hangzhou.pai-eas.aliyuncs.com/v1/realtime"}),
+			wantBase: "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+		{name: "env override", env: with(map[string]string{EnvEndpoint: "https://example.test/x/v1"}),
+			wantBase: "https://example.test/x/v1"},
+		{name: "flag beats env", env: with(map[string]string{EnvEndpoint: "https://example.test/x/v1"}), flag: "http://127.0.0.1:9/v1",
+			wantBase: "http://127.0.0.1:9/v1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := ResolveLive(env(tt.env), tt.flag, "", "")
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("base = %q, want an error", got.BaseURL)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,6 +96,20 @@ func TestResolveLiveEndpointAndModels(t *testing.T) {
 	got, err := ResolveLive(env(with(map[string]string{EnvBotModel: "bot-env", EnvCallerModel: "caller-env"})), "", "bot-flag", "")
 	if err != nil || got.BotModel != "bot-flag" || got.CallerModel != "caller-env" {
 		t.Errorf("models = %+v, %v", got, err)
+	}
+
+	// The default caller is a model that answers, not the "qwen-turbo" alias,
+	// which returns 404 model_not_found on some accounts and hosts and stopped
+	// every tier 2 run at its first request (#1251).
+	def, err := ResolveLive(env(base), "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.CallerModel == "qwen-turbo" {
+		t.Error("the default caller is qwen-turbo, which does not resolve on every account")
+	}
+	if def.CallerModel == "" {
+		t.Error("the default caller is empty")
 	}
 }
 
