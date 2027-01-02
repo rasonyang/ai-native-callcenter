@@ -32,6 +32,7 @@ func (d *dialog) startMediaLocked(offer *voice.SDPOffer, payloadType int) error 
 		return err
 	}
 	d.rtp = session
+	d.echo = newEchoPath(d.law, d.behaviour.Uplink.Echo, time.Now())
 	d.localRTPPort = session.LocalPort
 	if d.party != nil {
 		d.watchPartyFrames(session)
@@ -63,7 +64,7 @@ func (d *dialog) startMediaLocked(offer *voice.SDPOffer, payloadType int) error 
 // behind answer() sending the 200. It removes itself after the first frame.
 func (d *dialog) watchFirstUplinkFrame(session *voice.RTPSession) {
 	session.SetTxTap(func(frame []byte, at time.Time) {
-		if frame == nil {
+		if frame == nil || !d.echo.isOwnFrame() {
 			return
 		}
 		session.SetTxTap(nil)
@@ -81,7 +82,7 @@ func (d *dialog) watchFirstUplinkFrame(session *voice.RTPSession) {
 func (d *dialog) watchPartyFrames(session *voice.RTPSession) {
 	party := d.party
 	session.SetTxTap(func(frame []byte, at time.Time) {
-		if frame == nil {
+		if frame == nil || !d.echo.isOwnFrame() {
 			return
 		}
 		sentMs := monotonicMs(at, d.inviteAt)
@@ -124,6 +125,7 @@ func (d *dialog) receive(session *voice.RTPSession) {
 			return
 		case frame := <-session.Frames():
 			at := time.Now()
+			d.echo.hear(frame, at)
 			if party != nil {
 				rms := partysim.FrameRMS(d.law, frame)
 				party.Hear(frame, at)
@@ -183,9 +185,7 @@ func (d *dialog) feed(session *voice.RTPSession) {
 			case <-d.ctx.Done():
 				return
 			case <-ticker.C:
-				if frame := bursts.frameAt(time.Since(started)); frame != nil {
-					session.Send(frame)
-				}
+				d.echo.send(session, bursts.frameAt(time.Since(started)), time.Now())
 			}
 		}
 	case UplinkTurns:
@@ -203,9 +203,7 @@ func (d *dialog) feed(session *voice.RTPSession) {
 					d.hangUpAfterFinal()
 					return
 				}
-				if frame != nil {
-					session.Send(frame)
-				}
+				d.echo.send(session, frame, time.Now())
 			}
 		}
 	case UplinkTone:
@@ -213,7 +211,10 @@ func (d *dialog) feed(session *voice.RTPSession) {
 	case UplinkWAV:
 		source = &pcmSource{law: d.law, samples: d.s.wav[d.behaviour.Uplink.File]}
 	default:
-		return
+		if d.echo == nil {
+			return
+		}
+		source = &pcmSource{law: d.law} // nothing of its own: the echo alone
 	}
 	ticker := time.NewTicker(voice.FrameDuration)
 	defer ticker.Stop()
@@ -222,9 +223,7 @@ func (d *dialog) feed(session *voice.RTPSession) {
 		case <-d.ctx.Done():
 			return
 		case <-ticker.C:
-			if frame := source.next(); frame != nil {
-				session.Send(frame)
-			}
+			d.echo.send(session, source.next(), time.Now())
 		}
 	}
 }

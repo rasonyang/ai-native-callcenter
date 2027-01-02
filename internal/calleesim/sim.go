@@ -422,6 +422,7 @@ type dialog struct {
 	answeredAt   time.Time
 	lastResponse []byte
 	rtp          *voice.RTPSession
+	echo         *echoPath // set with rtp, before its loops start; nil for none
 	law          media.Law
 	party        *partysim.Conversation
 	kept         *partysim.KeptAudio
