@@ -422,9 +422,9 @@ func TestALateCancellationOfAnEarlierTurnIsAnsweredByTheTurnInProgress(t *testin
 	r.guardPasses()
 	r.cutThenSpeech("u2")
 	waitFor(t, "the queue to be flushed", func() bool { return r.leg.Pending() == 0 })
-	if got := r.sessionLogs.String(); !strings.Contains(got, "the provider took the floor back") {
-		t.Error("the call log does not say the engine cut the bot")
-	}
+	waitFor(t, "the call log to say the engine cut the bot", func() bool {
+		return strings.Contains(r.sessionLogs.String(), "the provider took the floor back")
+	})
 	r.final("u2", "好的")
 	r.speaks("请问您要办理哪个套餐？")
 	r.leg.play(r.leg.Pending())
