@@ -89,22 +89,16 @@ func ResolveLive(getenv func(string) string, endpointFlag, botFlag, callerFlag s
 }
 
 // isQwenHost says whether a configured provider endpoint is one of the Qwen
-// hosts: the public DashScope hosts, and a workspace deployment, which is a
-// <workspace>.<region>.maas.aliyuncs.com host. Every one of them ends in
-// aliyuncs.com, and the workspace host does not carry the word "dashscope", so
-// matching on that name alone left the workspace deployment to fall back to the
-// public host without saying so (#1251). An endpoint for another provider is
-// still left alone: its key is not ours to spend on a chat call.
+// hosts: an endpoint naming a DashScope host, including a proxy in front of
+// one, and a workspace deployment, which is a
+// <workspace>.<region>.maas.aliyuncs.com host. The workspace host does not
+// carry the word "dashscope", so matching on that name alone left the
+// workspace deployment to fall back to the public host without saying so
+// (#1251). The match stays narrow: another Aliyun host, such as a self-hosted
+// pai-eas engine, is another provider, and its endpoint is left alone because
+// its key is not ours to spend on a chat call.
 func isQwenHost(endpoint string) bool {
-	if endpoint == "" {
-		return false
-	}
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	return host == "aliyuncs.com" || strings.HasSuffix(host, ".aliyuncs.com")
+	return strings.Contains(endpoint, "dashscope") || strings.Contains(endpoint, ".maas.aliyuncs.com")
 }
 
 // chatBase turns an endpoint into the chat API base. An endpoint that already
