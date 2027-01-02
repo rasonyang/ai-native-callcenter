@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -198,6 +199,43 @@ func TestTier2ATransferPromisedInWordsNeedsTheCallerToStay(t *testing.T) {
 				t.Errorf("the bot model was asked %d times, want %d", got, tc.botTurns)
 			}
 		})
+	}
+}
+
+// A transfer that succeeded ends the call also in a flow with no transition on
+// transfer_to_agent: the bot says its line, and a caller who would answer
+// "Okay." for ever is not asked again. A refused transfer ends nothing.
+func TestTier2ATransferEndsTheCallWithoutATransition(t *testing.T) {
+	spec := earlyCollections(t)
+	spec.Global.Transitions = slices.DeleteFunc(spec.Global.Transitions, func(tr flow.Transition) bool {
+		return tr.Tool == flow.ToolTransferToAgent
+	})
+	sc := scenarioOf(t, `{"name":"no transition","lang":"en","caller":"92223333","queues":["support-en"],
+		"callerPersona":{"goal":"ask for a person"},
+		"model":{"ending":"transfer_to_agent","transfer":{"queue":"support-en"}}}`)
+	play := func(sc Scenario) (Report, int) {
+		bot := queue(tool("transfer_to_agent", `{"queue":"support-en","reason":"CALLER_REQUEST","summary":"wants a person"}`),
+			text("I'll connect you to an agent right now."))
+		caller := queue(text("A person, please."), text("Okay."))
+		run := RunModel(context.Background(), spec, MockBackends(),
+			ModelConfig{Bot: bot, Caller: caller, Runs: 1, MaxCallerTurns: 3}, []Scenario{sc})[0].Runs[0]
+		return run, len(caller.requests)
+	}
+
+	run, callerTurns := play(sc)
+	if !run.Passed() || callerTurns != 1 {
+		t.Errorf("passed = %v after %d caller turns, want true after 1: %s\n%s", run.Passed(), callerTurns, run.Failure, strings.Join(run.Log, "\n"))
+	}
+	if got := strings.Join(run.Path, ">"); got != "greet" {
+		t.Errorf("path = %s, want the call to end in the phase it was in", got)
+	}
+	if last := run.Log[len(run.Log)-1]; last != "BOT: I'll connect you to an agent right now." {
+		t.Errorf("the run's last line = %q, want the bot's own", last)
+	}
+
+	sc.Actions = map[string]ActionResult{"transfer_to_agent": {IsOK: boolPtr(false), Error: "closed"}}
+	if run, callerTurns = play(sc); callerTurns != 3 {
+		t.Errorf("a refused transfer: %d caller turns, want the cap of 3: %s", callerTurns, strings.Join(run.Log, "\n"))
 	}
 }
 

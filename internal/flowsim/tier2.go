@@ -246,10 +246,11 @@ func (m *modelRun) play(ctx context.Context) error {
 	}
 }
 
-// isOver is whether the call has ended: a terminal phase reached or a hangup
-// that succeeded.
+// isOver is whether the call has ended: a terminal phase reached, or a hangup
+// or a transfer that succeeded. A flow may have no transition on the transfer:
+// on a call it still ends the conversation, once the bot has said its line.
 func (m *modelRun) isOver() bool {
-	return m.engine.IsTerminal() || m.actions.last == flow.ToolHangup
+	return m.engine.IsTerminal() || m.actions.last == flow.ToolHangup || m.actions.transfer != nil
 }
 
 func (m *modelRun) log(line string) { m.report.Log = append(m.report.Log, line) }
