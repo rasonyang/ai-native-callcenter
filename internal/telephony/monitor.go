@@ -504,6 +504,7 @@ func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
 		targetChannelID: d.variable(observedChannelVar),
 		legID:           d.get("Unique-ID"), attempt: 1, sentAt: d.createdAt(),
 		state: MonitoringStateConnecting, enteredAt: d.createdAt(),
+		isMutedSince: true, // perhaps: a mute before this moment found nobody to follow
 	}
 	if d.isAnswered() {
 		o.state, o.enteredAt = MonitoringStateUp, d.answeredAt()
@@ -758,9 +759,9 @@ func (c *Coordinator) keepHeard(ctx context.Context, o *observerOriginate) {
 // its hangup tells. The agent is never unmuted for it. A leg that is being ended
 // meanwhile stays so: the switch does not transfer a channel that hangs up.
 //
-// A command that was not answered, or got no turn on the link, is followed by
-// another look. A link that drops ends them, and the next connect looks again
-// (adoptObserver).
+// A command that was not answered, got no turn on the link or was refused is
+// followed by another look. A link that drops ends them, and the next connect
+// looks again (adoptObserver).
 func (c *Coordinator) restoreVoice(ctx context.Context, o *observerOriginate, legID string) {
 	c.observerMu.Lock()
 	isUp := c.monitoring[o.supervisorID] == o && o.state == MonitoringStateUp
@@ -782,20 +783,16 @@ func (c *Coordinator) restoreVoice(ctx context.Context, o *observerOriginate, le
 		return
 	}
 	log.WarnContext(ctx, "could not make sure that the customer hears the supervisor", "error", err)
-	switch {
-	case errors.Is(err, esl.ErrTimeout), errors.Is(err, esl.ErrDown):
-		if c.adapter.IsUp() {
-			c.afterFunc(voiceRetryPause, func() { c.restoreVoice(ctx, o, legID) })
+	if !errors.Is(err, esl.ErrTimeout) && !errors.Is(err, esl.ErrDown) {
+		if !isSent {
+			return // no list: the agent's leg is gone, and its hangup ends the state
 		}
-	case !isSent: // no list: the agent's leg is gone, and its hangup ends the state
-	case isNoSuchChannel(err):
-		c.checkMonitoring(ctx, o.supervisorID) // its hangup is on its way, or was lost
-	default:
-		// The leg is up and not heard. A read of the state tries again.
-		c.observerMu.Lock()
-		defer c.observerMu.Unlock()
-		o.isMutedSince = true
-		c.enterMonitoring(ctx, o, MonitoringStateFailed, causeNotSent)
+		// A refusal: the leg is gone, or the switch has just hung it up. That
+		// hangup is on its way, or was lost.
+		c.checkMonitoring(ctx, o.supervisorID)
+	}
+	if c.adapter.IsUp() {
+		c.afterFunc(voiceRetryPause, func() { c.restoreVoice(ctx, o, legID) })
 	}
 }
 

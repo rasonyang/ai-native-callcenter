@@ -163,6 +163,9 @@ func TestACustomerHearsASupervisorWhicheverCameFirst(t *testing.T) {
 			t.Errorf("the supervisor is shown %+v, and was shown %+v", after, before)
 		}
 		m.wantTold("CONNECTING BARGE", "UP BARGE")
+		if sent := m.lastOriginate(); !strings.Contains(sent, "max_session_transfers=1000000") {
+			t.Errorf("the switch ends this leg at its 71st restart: %q", sent)
+		}
 		if n := m.count(0, "originate "); n != 1 {
 			t.Errorf("the phone was rung %d times", n)
 		}
@@ -282,24 +285,31 @@ func TestAMuteWhileTheSupervisorIsConnecting(t *testing.T) {
 // The mute stands and is reported as done, whatever becomes of the step. What
 // the switch does not confirm is looked at again until it answers.
 func TestARestartTheSwitchDoesNotTake(t *testing.T) {
-	t.Run("refused", func(t *testing.T) {
-		m := newBargeRig(t)
-		leg := m.join("BARGE")
-		m.fails["uuid_transfer"] = errors.New("-ERR")
-		m.mute()
-		m.endPauses()
-		m.wantTold("CONNECTING BARGE", "UP BARGE", "FAILED BARGE NOT_SENT")
-		if !muteFlag(t, m.c, m.callID) || !slices.Contains(m.bugs, muteBugName) {
-			t.Error("the mute did not stand")
-		}
-
-		// A read of the state, which the page repeats, repairs it.
-		delete(m.fails, "uuid_transfer")
-		m.holds(observerDump(m.monitorRig, leg, nil))
-		m.c.checkMonitoring(t.Context(), m.supervisorID)
-		m.wantHeard(leg)
-		m.wantShown("UP BARGE")
-	})
+	// The refusal of a transfer is a bare -ERR, and the switch has hung the leg
+	// up by then.
+	for _, isHangupLost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused, hangup lost %v", isHangupLost), func(t *testing.T) {
+			m := newBargeRig(t)
+			leg := m.join("BARGE")
+			m.fails["uuid_transfer"] = errors.New("-ERR")
+			m.during("uuid_transfer", func() {
+				m.detach(leg)
+				if !isHangupLost {
+					m.legHangsUp(leg, "EXCHANGE_ROUTING_ERROR")
+				}
+			})
+			m.mute()
+			m.endPauses()
+			cause := "EXCHANGE_ROUTING_ERROR"
+			if isHangupLost {
+				cause = VanishedCause
+			}
+			m.wantTold("CONNECTING BARGE", "UP BARGE", "INTERRUPTED BARGE "+cause)
+			if !muteFlag(t, m.c, m.callID) || !slices.Contains(m.bugs, muteBugName) {
+				t.Error("the mute did not stand")
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name, command string
 		err           error
@@ -307,10 +317,12 @@ func TestARestartTheSwitchDoesNotTake(t *testing.T) {
 		{"the restart was not confirmed", "uuid_transfer", esl.ErrTimeout},
 		{"the restart got no turn on the link", "uuid_transfer", esl.ErrDown},
 		{"the list was not answered", "uuid_buglist", esl.ErrTimeout},
+		{"the restart was refused and the leg is up", "uuid_transfer", errors.New("-ERR")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newBargeRig(t)
 			leg := m.join("BARGE")
+			m.holds(observerDump(m.monitorRig, leg, nil))
 			m.fails[tc.command] = fmt.Errorf("%w: %s", tc.err, tc.command)
 			m.mute()
 			m.endPause()
@@ -435,4 +447,23 @@ func TestAConnectThatFindsASilencedSupervisor(t *testing.T) {
 			t.Errorf("%d restarts with the bugs in the order %q", got, m.bugs)
 		}
 	}
+}
+
+// The leg was read while its phone rang. It answered, and the agent muted,
+// before it was taken up, so the mute found nobody to follow.
+func TestAConnectThatReadTheLegBeforeTheMute(t *testing.T) {
+	m := newBargeRig(t)
+	leg := uuid.NewString()
+	m.holds(observerDump(m.monitorRig, leg, map[string]string{"Answer-State": "ringing", "Caller-Channel-Answered-Time": "0"}))
+	m.during("uuid_dump "+leg, func() {
+		m.attach(leg)
+		m.mute()
+	})
+	m.reconnect()
+	m.wantShown("CONNECTING BARGE")
+
+	m.holds(observerDump(m.monitorRig, leg, nil))
+	m.c.checkMonitoring(t.Context(), m.supervisorID)
+	m.wantHeard(leg)
+	m.wantTold("CONNECTING BARGE", "UP BARGE")
 }

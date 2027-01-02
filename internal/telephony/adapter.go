@@ -770,6 +770,9 @@ func (a *Adapter) Eavesdrop(supervisorPartyID, supervisorID uuid.UUID, superviso
 	case "BARGE":
 		vars["eavesdrop_whisper_aleg"] = "true"
 		vars["eavesdrop_whisper_bleg"] = "true"
+		// Every RestartEavesdrop is a transfer, and the switch hangs a leg up at
+		// its 71st unless this says otherwise.
+		vars["max_session_transfers"] = "1000000"
 	}
 	// Bare rather than escaped, like a bridge's: every value here is an
 	// identifier, and one that is not is refused (renderVars). The target is
