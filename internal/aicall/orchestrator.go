@@ -121,6 +121,10 @@ type TimelineSource interface {
 	// BotSessionRuns says that a bot session runs on the call until ended is
 	// called; the call's CALL_CDR is not sent before.
 	BotSessionRuns(callID uuid.UUID) (ended func())
+	// BotSessionOpened says which flow the session on that SIP dialog runs, and
+	// started that its conversation began. The call's row tells two bots apart
+	// by it: what they stamp on the caller's channel is the last one's.
+	BotSessionOpened(callID uuid.UUID, sipCallID string, flowID *uuid.UUID, flowSlug string) (started func())
 	// CallerLeft says that the switch ended the bot's leg and nothing had failed
 	// before that. Where the session had not started, that is the caller hanging
 	// up, and the human path writes the row accordingly. Said before ended is
@@ -527,6 +531,10 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) (err e
 	// way the human path writes the row, so the flow goes onto the caller's
 	// channel now rather than at an ending that may never come (stampAtStart).
 	actions.stampAtStart()
+	conversationStarted := func() {}
+	if o.cfg.Timeline != nil {
+		conversationStarted = o.cfg.Timeline.BotSessionOpened(ledgerCallID, dialog.SIPCallID, facts.flowID, facts.flowSlug)
+	}
 	backend := o.cfg.Backend
 	if backend == nil {
 		backend = flow.NewBackend("")
@@ -636,6 +644,7 @@ func (o *Orchestrator) runCall(ctx context.Context, dialog *voice.Dialog) (err e
 	// the human path is told so (stampSessionStarted). After the readiness
 	// mark, so the time to the first word does not count this stamp.
 	recorder.markStarted()
+	conversationStarted()
 	actions.stampSessionStarted()
 	budget := budgetFor(spec, o.cfg.MaxCallDuration)
 	log.Info("ai conversation started", "flowId", spec.ID,

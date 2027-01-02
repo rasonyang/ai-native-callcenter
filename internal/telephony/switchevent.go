@@ -90,7 +90,7 @@ type BotShare struct {
 	// the customer leg when an AI outbound call is placed, and by the bot on
 	// the caller's channel when it starts the conversation. A flow being known
 	// is not a bot having been there — the journey asks whether the bot joined
-	// (botJoined), and who writes the row asks IsSessionStarted and
+	// (botStays), and who writes the row asks IsSessionStarted and
 	// HandedOver.
 	FlowID *uuid.UUID
 	// FlowSlug names the flow for a reader; the ledger's BOT leg is labelled
@@ -359,6 +359,9 @@ type SwitchEvent struct {
 	// carrying: a billing figure with nothing to check it against is a figure
 	// nobody can dispute or defend.
 	BilledSec int
+	// SIPCallID is the SIP Call-ID of this leg's own dialog. The leg the switch
+	// dials has none yet when it is created.
+	SIPCallID string
 	// SIPStatus is the final SIP status the far end ended this leg with, read
 	// from the switch's sip_term_status at hangup (408 for a carrier that gave
 	// up on an unanswered call): 100 to 699. Zero when the switch reported none:
@@ -563,6 +566,7 @@ func normalizeChannel(ev *esl.Event, out SwitchEvent) (SwitchEvent, bool) {
 	out.OtherChannelID = ev.Get("Other-Leg-Unique-ID")
 	out.CallTypeHint = ev.Get("variable_aicc_call_type")
 	out.LegDID = ev.Variable("aicc_did")
+	out.SIPCallID = ev.Variable("sip_call_id")
 	out.PlacedBy = ev.Variable(VarPlacedBy)
 	out.PlacedCallID, _ = uuid.Parse(ev.Variable("aicc_call_id"))
 

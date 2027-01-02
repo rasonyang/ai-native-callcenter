@@ -648,11 +648,14 @@ func isObserverLeg(ev SwitchEvent) bool {
 }
 
 // isBotLeg recognizes the leg the switch dialed towards the AI gateway: an
-// outbound channel whose destination is the DID the dialplan stamped on it.
+// outbound channel whose destination is the DID the dialplan stamped on it, or
+// the DID in the INVITE's own header. Only the header names the number of a bot
+// a queue overflows to: aicc_did stays the one the caller dialled (#1185).
 // The caller's own leg carries the same variables but arrives inbound.
 func isBotLeg(ev SwitchEvent) bool {
-	did := ev.Raw.Variable("aicc_did")
-	return ev.Direction == DirectionOutbound && did != "" && ev.DestinationNumber == did
+	return ev.Direction == DirectionOutbound && ev.DestinationNumber != "" &&
+		(ev.DestinationNumber == ev.Raw.Variable("aicc_did") ||
+			ev.DestinationNumber == ev.Raw.Variable("sip_h_X-AICC-DID"))
 }
 
 // isAILeg recognizes a leg that makes its call an AI call: the bot's own, the

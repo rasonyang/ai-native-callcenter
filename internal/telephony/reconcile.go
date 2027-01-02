@@ -830,6 +830,12 @@ func (c *Coordinator) AdoptLiveChannels(ctx context.Context) ([]LiveChannel, err
 		}
 		c.replayCreate(ctx, d.event("CHANNEL_CREATE", d.createdAt(), extra))
 		replayAnswer(d)
+		// Not of a bot the caller is with now: that one's leg is adopted too.
+		if !byID[d.bridgedTo(byID)].isBotLeg() {
+			if callID, ok := c.registry.CallForChannel(d.get("Unique-ID")); ok {
+				_ = c.registry.Do(callID, func(call *Call) { call.EarlierBot.Merge(botShareFrom(d.variable)) })
+			}
+		}
 	}
 	members := map[string][]QueueMember{} // each queue is read once
 	for _, d := range slices.Concat(owned, adopted) {

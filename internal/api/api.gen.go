@@ -1807,7 +1807,7 @@ type CDR struct {
 	// BillSec Billable seconds: answeredAt to endedAt. This is the carrier's number, not the agent's — a call the bot answered and nobody took is still billed. 0 when the call was never answered, and 0 between two extensions, which nobody charges for.
 	BillSec int `json:"billSec"`
 
-	// BotSec Seconds the caller spent with the bot, ending when they actually left it — after any closing sentence has finished playing, not when the transfer was decided.
+	// BotSec Seconds the caller spent with the bot, ending when they actually left it — after any closing sentence has finished playing, not when the transfer was decided. On a call that met several bots it is the sum over all of them, which is the sum of the BOT legs' durationSec.
 	BotSec int                `json:"botSec"`
 	CallID openapi_types.UUID `json:"callId"`
 
@@ -1823,7 +1823,7 @@ type CDR struct {
 	Disposition        *string             `json:"disposition,omitempty"`
 	EndedAt            time.Time           `json:"endedAt"`
 
-	// FlowID The conversation the call was for: the DID's flow. Recorded on every call the bot answered, when it starts the conversation, and on an AI outbound call from the moment it is placed, so one whose bridge to the bot never ran still names it. When the bot answered and never started the conversation, the row takes the DID's flow at the moment it is written. Absent where no flow was resolved for the call: one that never reached a bot number (a person's call out, a caller sent straight to a queue), a number with no flow, a person's call to a bot number the bot never answered, and a row written before this was recorded.
+	// FlowID The conversation the call was for: the DID's flow. On a call that met several bots (a queue that overflowed to a bot, say) it is the first one's; each bot's flow is its BOT leg's label in legs. Recorded on every call the bot answered, when it starts the conversation, and on an AI outbound call from the moment it is placed, so one whose bridge to the bot never ran still names it. When the bot answered and never started the conversation, the row takes the DID's flow at the moment it is written. Absent where no flow was resolved for the call: one that never reached a bot number (a person's call out, a caller sent straight to a queue), a number with no flow, a person's call to a bot number the bot never answered, and a row written before this was recorded.
 	FlowID     *openapi_types.UUID `json:"flowId,omitempty"`
 	FromNumber string              `json:"fromNumber"`
 
