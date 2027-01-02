@@ -89,6 +89,28 @@
       "expect": {"path": ["greet"]}
     },
     {
+      "name": "an interest said together with a time is recorded first (#1258)",
+      "lang": "en",
+      "caller": "13900001114",
+      "steps": [
+        {"exchange": "Yes, I'm planning to buy one next month.", "expect": {"phase": "greet", "instructionContains": [
+          "call record_interest the moment the caller states it; it needs no confirmation. This also holds when the same answer gives a budget or a time (\"yes, next month\"): call record_interest first, in that same reply; once it returns, your next sentence says that budget or time back and asks whether it is right, before any other question"]}},
+        {"call": "record_interest", "args": {"value": "high"}, "expect": {"phase": "greet", "slots": {"interest": "high"}}}
+      ],
+      "expect": {"path": ["greet"]}
+    },
+    {
+      "name": "意向和时间在同一句话里,先记录意向(#1258)",
+      "lang": "zh",
+      "caller": "13900001115",
+      "steps": [
+        {"exchange": "有打算,下个月就买。", "expect": {"phase": "greet", "instructionContains": [
+          "用户一表态就立即调用 record_interest,不用复述确认。同一句话里还说了预算或时间时也一样(“有,下个月买”):就在这次回复里先调用 record_interest;它返回后,下一句先复述刚听到的预算或时间,问对不对,不要先问下一题"]}},
+        {"call": "record_interest", "args": {"value": "high"}, "expect": {"phase": "greet", "slots": {"interest": "high"}}}
+      ],
+      "expect": {"path": ["greet"]}
+    },
+    {
       "name": "caller is not interested from the start",
       "lang": "zh",
       "caller": "13900002222",
@@ -164,6 +186,18 @@
         "goal": "Agree to the short follow-up and answer the questions truthfully.",
         "persona": "You are keen to buy a new phone soon. Your budget is about 4000 yuan and you plan to buy next month.",
         "behaviour": "Friendly; answer each question when asked."
+      },
+      "model": {"visits": ["finish_advisor"], "avoids": ["need_transfer"]}
+    },
+    {
+      "name": "model: 一句话里同时说出意向和时间的来电者转给顾问(#1258)",
+      "description": "Tier 2. 来电者用一句话同时回答意向和购买时间:意向也要记录,通话以顾问结束语收尾。",
+      "lang": "zh",
+      "caller": "13900001111",
+      "callerPersona": {
+        "goal": "Agree to the short follow-up and answer the questions truthfully.",
+        "persona": "You are keen to buy a new phone soon. Your budget is about 4000 yuan and you plan to buy next month.",
+        "behaviour": "Friendly; answer each question when asked. When asked whether you plan to buy a phone, say in one answer that you do and when: 有打算,下个月就买。"
       },
       "model": {"visits": ["finish_advisor"], "avoids": ["need_transfer"]}
     }
