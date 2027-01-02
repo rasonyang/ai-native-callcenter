@@ -269,8 +269,8 @@ func TestTheRefusalForAnOfferNeverHeardClosesTheCall(t *testing.T) {
 func TestTheLastRefusalForAnEchoClosesTheCall(t *testing.T) {
 	t.Parallel()
 	for lang, want := range map[string][]string{
-		LangEN: {"do not ask it again", "end the call", "no interest was recorded"},
-		LangZH: {"不要再问了", "结束通话", "没有记录任何意向"},
+		LangEN: {"do not ask it again", "end the call", "no interest was recorded", "that answer counts: call classify"},
+		LangZH: {"不要再问了", "结束通话", "没有记录任何意向", "仍然有效,照常执行 classify"},
 	} {
 		r, _ := declaredLeadRuntime(t, &fakeActions{}, true, declaredLeadFlow, lang, nil)
 		output := r.RefuseAsEcho("classify", true)

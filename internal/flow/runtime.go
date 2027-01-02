@@ -793,12 +793,12 @@ func (r *Runtime) RefuseAsUnconfirmed(name string) string {
 // RefuseAsEcho is the answer to a tool that would record the customer's
 // interest when the words it answered began with the bot's own voice coming
 // back down the line (#1259), whether or not it cut the question: the customer
-// said nothing to it. A refusal as a conversation, ok=0; nothing runs. The model is
-// told to ask its question again, with the phase's instruction as the way on;
-// isClosing, once that has been tried as often as the rule allows, tells it to
-// stop asking and close the call politely, with no hint, as in
-// RefuseAsOfferNeverHeard. It does not forbid the tool: words of the customer's
-// own are still an answer. Like RefuseAsAcknowledgement it names no answer
+// said nothing to it. A refusal as a conversation, ok=0; nothing runs. The
+// model is told to ask its question again, with the phase's instruction as the
+// way on; isClosing, once that has been tried as often as the rule allows,
+// tells it to stop asking and close the call politely, with no hint, as in
+// RefuseAsOfferNeverHeard, and that an answer of the customer's own before the
+// end still counts. Like RefuseAsAcknowledgement it names no answer
 // word. It logs nothing.
 func (r *Runtime) RefuseAsEcho(name string, isClosing bool) string {
 	isZH := r.engine.Lang() == LangZH
@@ -811,10 +811,12 @@ func (r *Runtime) RefuseAsEcho(name string, isClosing bool) string {
 	}
 	if isClosing {
 		if isZH {
-			reason += "这条线路上问题问不清楚,不要再问了。礼貌地感谢对方、道别并结束通话"
+			reason += "这条线路上问题问不清楚,不要再问了。礼貌地感谢对方、道别并结束通话。" +
+				"如果在这之前对方自己回答了这个问题,那个回答仍然有效,照常执行 " + name
 		} else {
 			reason += "The question does not get through on this line, so do not ask it again. " +
-				"Thank them, say goodbye politely and end the call"
+				"Thank them, say goodbye politely and end the call. " +
+				"If before that they answer it themselves, that answer counts: call " + name + " for it as usual"
 		}
 		return Failed(reason, "").asToolOutput()
 	}
