@@ -1609,10 +1609,16 @@ func (c *Coordinator) setMuted(ctx context.Context, callID, agentID uuid.UUID, m
 		go func(ctx context.Context) {
 			for errors.Is(c.checkMute(ctx, channelID), esl.ErrTimeout) {
 			}
+			if muted {
+				c.keepHeardOn(ctx, channelID)
+			}
 		}(context.WithoutCancel(ctx))
 	}
 	if err != nil {
 		return err
+	}
+	if muted {
+		c.keepHeardOn(ctx, channelID)
 	}
 	return recordErr
 }

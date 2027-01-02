@@ -490,14 +490,33 @@ func (a *Adapter) UnmuteLeg(channelID string) error {
 // is on the leg's list of media bugs. Only a complete list is an answer; for a
 // channel that is gone the switch sends none.
 func (a *Adapter) IsLegMuted(channelID string) (bool, error) {
+	bugs, err := a.mediaBugs(channelID)
+	return strings.Contains(bugs, muteBug), err
+}
+
+// IsEavesdropMuted reports whether the mute of a leg also silences somebody who
+// eavesdrops on it: the switch runs a leg's media bugs in the order it lists
+// them, and a mute that runs after an eavesdrop blanks a frame that already
+// holds the supervisor's voice (#1197). The list does not say whose eavesdrop
+// is whose.
+func (a *Adapter) IsEavesdropMuted(channelID string) (bool, error) {
+	bugs, err := a.mediaBugs(channelID)
+	before, _, isMuted := strings.Cut(bugs, muteBug)
+	return isMuted && strings.Contains(before, "<function>eavesdrop</function>"), err
+}
+
+// muteBug is MuteLeg's media bug as the switch lists it.
+const muteBug = "<function>audio</function>"
+
+func (a *Adapter) mediaBugs(channelID string) (string, error) {
 	out, err := a.api("uuid_buglist %s", channelID)
 	if err != nil {
-		return false, fmt.Errorf("uuid_buglist %s: %w", channelID, err)
+		return "", fmt.Errorf("uuid_buglist %s: %w", channelID, err)
 	}
 	if !strings.Contains(out, "</media-bugs>") {
-		return false, fmt.Errorf("uuid_buglist %s: unexpected reply %q", channelID, strings.TrimSpace(out))
+		return "", fmt.Errorf("uuid_buglist %s: unexpected reply %q", channelID, strings.TrimSpace(out))
 	}
-	return strings.Contains(out, "<function>audio</function>"), nil
+	return out, nil
 }
 
 // SendDTMF emits tones towards one leg's endpoint.
@@ -751,6 +770,9 @@ func (a *Adapter) Eavesdrop(supervisorPartyID, supervisorID uuid.UUID, superviso
 	case "BARGE":
 		vars["eavesdrop_whisper_aleg"] = "true"
 		vars["eavesdrop_whisper_bleg"] = "true"
+		// Every RestartEavesdrop is a transfer, and the switch hangs a leg up at
+		// its 71st unless this says otherwise.
+		vars["max_session_transfers"] = "1000000"
 	}
 	// Bare rather than escaped, like a bridge's: every value here is an
 	// identifier, and one that is not is refused (renderVars). The target is
@@ -761,6 +783,14 @@ func (a *Adapter) Eavesdrop(supervisorPartyID, supervisorID uuid.UUID, superviso
 	}
 	return a.bgapi("originate {%s}%s &eavesdrop(%s)",
 		rendered(block), dialValue(a.Endpoint(supervisorExtension)), dialValue(targetChannelID))
+}
+
+// RestartEavesdrop makes a supervisor's leg eavesdrop anew on the same leg,
+// without ending or ringing: its media bug goes to the end of the list, behind
+// a mute. The leg keeps its variables, and with them the mode. One that cannot
+// attach again ends.
+func (a *Adapter) RestartEavesdrop(channelID, targetChannelID string) error {
+	return a.exec("uuid_transfer %s eavesdrop:%s inline", channelID, targetChannelID)
 }
 
 // SetVariable sets one channel variable on a live call.

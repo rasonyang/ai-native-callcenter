@@ -32,6 +32,9 @@ const (
 	// observerBusyRetries bounds how many times it asks again. A phone still
 	// busy after that is taken at its word.
 	observerBusyRetries = 3
+	// voiceRetryPause is how long restoreVoice waits before it looks again after
+	// a command the switch did not answer.
+	voiceRetryPause = 500 * time.Millisecond
 )
 
 // MonitoringState is where a supervisor's monitoring of a call stands.
@@ -106,7 +109,10 @@ type observerOriginate struct {
 	isLeaving bool
 	// isPausing: the phone was busy with legID and is asked again shortly, so
 	// that this leg is gone says nothing.
-	isPausing     bool
+	isPausing bool
+	// isMutedSince: the agent was muted after this leg was asked for, so the
+	// mute may run after it. It is looked at when the leg comes up (keepHeard).
+	isMutedSince  bool
 	state         MonitoringState
 	enteredAt     time.Time
 	cause         string
@@ -498,6 +504,7 @@ func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
 		targetChannelID: d.variable(observedChannelVar),
 		legID:           d.get("Unique-ID"), attempt: 1, sentAt: d.createdAt(),
 		state: MonitoringStateConnecting, enteredAt: d.createdAt(),
+		isMutedSince: true, // perhaps: a mute before this moment found nobody to follow
 	}
 	if d.isAnswered() {
 		o.state, o.enteredAt = MonitoringStateUp, d.answeredAt()
@@ -505,6 +512,12 @@ func (c *Coordinator) adoptObserver(ctx context.Context, d dumped) {
 
 	c.observerMu.Lock()
 	defer c.observerMu.Unlock()
+	// A mute may have come after the leg while nobody here could tell.
+	defer func() {
+		if held := c.monitoringOfLeg(o.legID); held != nil {
+			c.keepHeard(ctx, held)
+		}
+	}()
 	if _, isReleased := c.releasedLegs[o.legID]; isReleased {
 		c.killReleased(ctx, o.legID)
 		return
@@ -711,6 +724,76 @@ func (c *Coordinator) observerCameUp(ctx context.Context, o *observerOriginate) 
 		return
 	}
 	c.enterMonitoring(ctx, o, MonitoringStateUp, "")
+	if o.isMutedSince {
+		c.keepHeard(ctx, o)
+	}
+}
+
+// keepHeardOn follows a mute of an agent's leg: the customer goes on hearing
+// every supervisor in BARGE on it (#1197). A leg that is not up yet may be
+// attached already, and is looked at when it is: until its originate has
+// reported it must not be transferred.
+func (c *Coordinator) keepHeardOn(ctx context.Context, channelID string) {
+	c.observerMu.Lock()
+	defer c.observerMu.Unlock()
+	for _, o := range c.monitoring {
+		if o.targetChannelID == channelID {
+			o.isMutedSince = true
+			c.keepHeard(ctx, o)
+		}
+	}
+}
+
+// keepHeard restarts, in the background, the eavesdrop of a supervisor in BARGE
+// whom the agent's mute silences. The caller holds observerMu.
+func (c *Coordinator) keepHeard(ctx context.Context, o *observerOriginate) {
+	if o.mode != "BARGE" || o.state != MonitoringStateUp {
+		return
+	}
+	ctx, legID := context.WithoutCancel(ctx), o.legID
+	c.afterFunc(0, func() { c.restoreVoice(ctx, o, legID) })
+}
+
+// restoreVoice is one look of keepHeard, and the restart if it is needed. Once
+// the switch has taken that, the leg is attached behind the mute or ends, which
+// its hangup tells. The agent is never unmuted for it. A leg that is being ended
+// meanwhile stays so: the switch does not transfer a channel that hangs up.
+//
+// A command that was not answered, got no turn on the link or was refused is
+// followed by another look. A link that drops ends them, and the next connect
+// looks again (adoptObserver).
+func (c *Coordinator) restoreVoice(ctx context.Context, o *observerOriginate, legID string) {
+	c.observerMu.Lock()
+	isUp := c.monitoring[o.supervisorID] == o && o.state == MonitoringStateUp
+	c.observerMu.Unlock()
+	if !isUp {
+		return
+	}
+	isSilenced, err := c.adapter.IsEavesdropMuted(o.targetChannelID)
+	if err == nil && !isSilenced {
+		return
+	}
+	isSent := err == nil
+	if isSent {
+		err = c.adapter.RestartEavesdrop(legID, o.targetChannelID)
+	}
+	log := slog.With("callId", o.callID, "supervisorExtension", o.extension, "observerId", legID)
+	if err == nil {
+		log.InfoContext(ctx, "restarted the supervisor's eavesdrop behind the agent's mute")
+		return
+	}
+	log.WarnContext(ctx, "could not make sure that the customer hears the supervisor", "error", err)
+	if !errors.Is(err, esl.ErrTimeout) && !errors.Is(err, esl.ErrDown) {
+		if !isSent {
+			return // no list: the agent's leg is gone, and its hangup ends the state
+		}
+		// A refusal: the leg is gone, or the switch has just hung it up. That
+		// hangup is on its way, or was lost.
+		c.checkMonitoring(ctx, o.supervisorID)
+	}
+	if c.adapter.IsUp() {
+		c.afterFunc(voiceRetryPause, func() { c.restoreVoice(ctx, o, legID) })
+	}
 }
 
 // retryObserver asks the phone again. A send that fails ends the request's
