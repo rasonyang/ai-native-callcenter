@@ -126,6 +126,18 @@ func (c *capturingStore) InsertTranscriptLine(_ context.Context, _ uuid.UUID, l 
 	return nil
 }
 
+func (c *capturingStore) LastTranscriptSeq(_ context.Context, _ uuid.UUID) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maxSeq := 0
+	for _, l := range c.lines {
+		if l.Seq > maxSeq {
+			maxSeq = l.Seq
+		}
+	}
+	return maxSeq, nil
+}
+
 func (c *capturingStore) MarkTranscriptHeard(_ context.Context, _ uuid.UUID, _ int, _ string, _ *int32) error {
 	return nil
 }

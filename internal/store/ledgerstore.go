@@ -958,6 +958,24 @@ func (l *LedgerStore) InsertTranscriptLine(ctx context.Context, callID uuid.UUID
 	return l.q.InsertTranscriptLine(ctx, arg)
 }
 
+// LastTranscriptSeq returns the highest stored seq for a call, or 0 when no
+// lines are stored yet. A transcript actor opened after a restart continues
+// from this number so new lines do not collide on uq_transcripts_call_id_seq
+// (#1267).
+func (l *LedgerStore) LastTranscriptSeq(ctx context.Context, callID uuid.UUID) (int, error) {
+	rows, err := l.q.ListTranscriptBefore(ctx, queries.ListTranscriptBeforeParams{
+		CallID:    callID,
+		PageLimit: 1,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	return int(rows[0].Seq), nil
+}
+
 // ListTranscript reads a call's transcript in order.
 func (l *LedgerStore) ListTranscript(ctx context.Context, callID uuid.UUID) ([]TranscriptLine, error) {
 	rows, err := l.q.ListTranscripts(ctx, callID)
