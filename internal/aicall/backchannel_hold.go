@@ -333,8 +333,14 @@ func (s *Session) onSpeechStarted(itemID string) {
 		s.takeFloor(u, true)
 		return
 	}
-	s.log.Info("holding speech over the bot's audio until the words are known",
-		"itemId", itemID, "capMs", holdCap.Milliseconds())
+	// Judged now as well as at a cut: an echo ends after the audio it echoes, so
+	// by the time its words are known there may be nothing left to cut, and no
+	// verdict would be taken (#1259).
+	args, isEcho := s.withEchoVerdict([]any{"itemId", itemID, "capMs", holdCap.Milliseconds()}, false)
+	s.log.Info("holding speech over the bot's audio until the words are known", args...)
+	if isEcho {
+		s.noteEcho(itemID)
+	}
 }
 
 func (s *Session) onHoldCap(u *utterance) {

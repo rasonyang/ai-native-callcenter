@@ -62,14 +62,16 @@ import (
 //   - The bot's own echo (#1259). When the caller turn the call answers began
 //     with a cut the measurement judged ECHO (echo.go, callerTurn.isEcho), the
 //     engine heard the bot and not the customer, and what it wrote down is no
-//     answer. So did speech the barge-in guard ignored and the measurement
-//     judged ECHO: it cut nothing, and the engine answers it all the same (a
-//     short question comes back whole). The call is refused every time on that turn, a later response's
-//     too, and over an ending under way as a refusal is. A, a refusal and a
-//     machine's mark, where it refuses, keep their own verdicts, so B's wait
-//     comes first. Speech judged NOT_ECHO or with no verdict, and words
-//     begun when nothing was playing, are judged as before. On a loudspeaker the question asked again
-//     is cut by its echo again, so the model is asked to repeat it on the first
+//     answer. So did speech the barge-in guard ignored, or the session held
+//     until the bot had finished, and the measurement judged ECHO: it cut
+//     nothing, and the engine answers it all the same (a short question comes
+//     back whole). The call is refused every time on that turn, a later
+//     response's too, and over an ending under way as a refusal is, where the
+//     model is asked for nothing. A, a refusal and a machine's mark, where it
+//     refuses, keep their own verdicts, so B's wait comes first. Speech judged
+//     NOT_ECHO or with no verdict, and words begun when nothing was playing,
+//     are judged as before. On a loudspeaker the question asked again is cut by
+//     its echo again, so the model is asked to repeat it on the first
 //     maxEchoQuestions such turns of a call only, and from then on to close the
 //     call politely (Runtime.RefuseAsEcho). The cost: a caller who begins a
 //     real yes over a strong echo can be judged an echo and is asked once more.
@@ -196,7 +198,9 @@ type interestGuard struct {
 	echoSeq, echoTurns int
 	// last is the latest decision and the response and caller turn it was
 	// made for: a later guarded call of the same response, on the same caller
-	// turn, gets the same one. isOffer says the offer rule (#715) made it, and
+	// turn, gets the same one. verdict is without the machine's mark, which
+	// every call reads for itself and which may refuse one and not the next.
+	// isOffer says the offer rule (#715) made it, and
 	// isClosing that it told the model to close the call.
 	last struct {
 		turn, seq          int
@@ -275,6 +279,7 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 	_, isMarked := session.machineAnswered()
 	_, isAssistantShape := session.assistantShapeHit()
 	isMachineRefused := !isEndingNear || isAssistantShape
+	judged := verdict
 	if isMarked && verdict != interestOpeningUnheard && verdict != interestDeclined &&
 		(verdict != interestEcho || isMachineRefused) {
 		verdict = interestMachine
@@ -316,7 +321,7 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 				g.unconfirmedSeq, g.unconfirmedTurn, g.hasUnconfirmed = seq, event.Turn, true
 			}
 		}
-		g.last.turn, g.last.seq, g.last.verdict = event.Turn, seq, verdict
+		g.last.turn, g.last.seq, g.last.verdict = event.Turn, seq, judged
 		g.last.isRefused, g.last.isAgain, g.last.isSet = isRefused, isSaidAgain, true
 		g.last.isOffer, g.last.isClosing = isOffer, isClosing
 	} else if verdict == interestMachine {
@@ -385,7 +390,14 @@ func (o *Orchestrator) refusesInterest(event Event, g *interestGuard, session *S
 	case interestMachine:
 		output = runtime.RefuseAsMachine(event.ToolName)
 	case interestEcho:
-		output = runtime.RefuseAsEcho(event.ToolName, g.echoTurns > maxEchoQuestions)
+		next := flow.EchoAskAgain
+		switch {
+		case isEndingNear:
+			next = flow.EchoAskNothing
+		case g.echoTurns > maxEchoQuestions:
+			next = flow.EchoCloseCall
+		}
+		output = runtime.RefuseAsEcho(event.ToolName, next)
 	default:
 		output = runtime.RefuseAsUnconfirmed(event.ToolName)
 	}

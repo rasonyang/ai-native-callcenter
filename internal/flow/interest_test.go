@@ -215,7 +215,7 @@ func TestTheInterestRefusalsAreConversations(t *testing.T) {
 			"declined":                r.RefuseAsDeclined("classify"),
 			"unconfirmed":             r.RefuseAsUnconfirmed("classify"),
 			"machine":                 r.RefuseAsMachine("classify"),
-			"echo":                    r.RefuseAsEcho("classify", false),
+			"echo":                    r.RefuseAsEcho("classify", EchoAskAgain),
 		} {
 			got := decodeOutput(t, output)
 			if got["ok"] != "0" || !strings.Contains(asString(got["error"]), "classify") ||
@@ -273,7 +273,7 @@ func TestTheLastRefusalForAnEchoClosesTheCall(t *testing.T) {
 		LangZH: {"不要再问了", "结束通话", "没有记录任何意向", "仍然有效,照常执行 classify"},
 	} {
 		r, _ := declaredLeadRuntime(t, &fakeActions{}, true, declaredLeadFlow, lang, nil)
-		output := r.RefuseAsEcho("classify", true)
+		output := r.RefuseAsEcho("classify", EchoCloseCall)
 		got := decodeOutput(t, output)
 		if got["ok"] != "0" || got["hint"] != nil {
 			t.Errorf("%s: %s, want ok 0 and no hint", lang, output)
@@ -283,12 +283,29 @@ func TestTheLastRefusalForAnEchoClosesTheCall(t *testing.T) {
 				t.Errorf("%s: %s lacks %q", lang, output, phrase)
 			}
 		}
-		for _, text := range []string{output, r.RefuseAsEcho("classify", false)} {
+		for _, text := range []string{output, r.RefuseAsEcho("classify", EchoAskAgain),
+			r.RefuseAsEcho("classify", EchoAskNothing)} {
 			for _, word := range []string{"好的", "可以", "okay", "\"yes"} {
 				if strings.Contains(text, word) {
 					t.Errorf("%s: %s names the answer word %q", lang, text, word)
 				}
 			}
+		}
+	}
+}
+
+// Over an ending under way there is no turn left to ask in.
+func TestTheRefusalForAnEchoAsksNothingOfAnEndingCall(t *testing.T) {
+	t.Parallel()
+	for lang, want := range map[string]string{
+		LangEN: "ask nothing more and let it end",
+		LangZH: "通话正在结束,什么都不用再问",
+	} {
+		r, _ := declaredLeadRuntime(t, &fakeActions{}, true, declaredLeadFlow, lang, nil)
+		output := r.RefuseAsEcho("classify", EchoAskNothing)
+		got := decodeOutput(t, output)
+		if got["ok"] != "0" || got["hint"] != nil || !strings.Contains(asString(got["error"]), want) {
+			t.Errorf("%s: %s, want ok 0, no hint and %q", lang, output, want)
 		}
 	}
 }

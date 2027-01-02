@@ -120,6 +120,8 @@ func (r echoRig) assertEcho(t *testing.T, n int, out, reason string) {
 const (
 	askAgain  = "完整地再问一遍"
 	closeCall = "不要再问了"
+	// askNothing is the refusal over an ending under way.
+	askNothing = "通话正在结束,什么都不用再问"
 	// noise is what an engine makes of an echo.
 	noise = "嗯那个三点。"
 )
@@ -344,7 +346,7 @@ func TestOverAnEndingUnderwayAnEchoIsRefused(t *testing.T) {
 			r.actions.mu.Unlock()
 			r.cutBy(t, echoprobe.VerdictEcho, "u1")
 			r.final("u1", words)
-			r.assertEcho(t, 1, r.answers(t, flow.ToolRecordLead, `{"intent":"HIGH","notes":"n"}`), askAgain)
+			r.assertEcho(t, 1, r.answers(t, flow.ToolRecordLead, `{"intent":"HIGH","notes":"n"}`), askNothing)
 			r.assertLine(t, 1, "isEndingUnderway=true")
 		})
 	}
@@ -358,6 +360,25 @@ func TestAMachinesMarkComesBeforeTheEcho(t *testing.T) {
 	r.final("u1", "请在提示音后录制留言")
 	r.assertRefused(t, r.agreesNow(t), "录音或自动助理")
 	r.assertLine(t, 1, "verdict=MACHINE_WORDING", "isRefused=true")
+}
+
+// The mark refuses nothing by its wording alone once the call is ending, and
+// the echo does: a later call of the response the mark has refused is still on
+// the echo.
+func TestAnEchoOutlivesAMachinesMarkInItsResponse(t *testing.T) {
+	r := newEchoRig(t, provider.Profile{})
+	r.asks(t)
+	r.cutBy(t, echoprobe.VerdictEcho, "u1")
+	r.final("u1", "请在提示音后录制留言")
+	r.started()
+	r.call("fc_1", "classify", `{"value":"agree"}`)
+	r.assertRefused(t, r.result(t, 1), "录音或自动助理")
+	r.actions.mu.Lock()
+	r.actions.isEndingLocked = true
+	r.actions.mu.Unlock()
+	r.call("fc_2", flow.ToolRecordLead, `{"intent":"HIGH","notes":"n"}`)
+	r.assertEcho(t, 2, r.result(t, 2), askNothing)
+	r.assertLine(t, 2, "isSameResponse=true", "isEndingUnderway=true")
 }
 
 // The opening not heard keeps its own refusal.
@@ -414,6 +435,10 @@ func TestAnEchoMarksTheUtteranceThatCut(t *testing.T) {
 			r.asks(t)
 			r.hears(t, echoprobe.VerdictEcho)
 			r.callerSpoke("u1")
+			waitFor(t, "the echo to be held", func() bool {
+				return strings.Contains(r.sessionLogs.String(), "holding speech over the bot's audio")
+			})
+			r.hears(t, echoprobe.VerdictNotEcho) // the caller, from here on
 			r.speechStarted("u2")
 			r.final("u1", noise)
 			waitFor(t, "the echo's turn to be asked for", func() bool { return len(r.hold.answers()) == 1 })
@@ -425,6 +450,31 @@ func TestAnEchoMarksTheUtteranceThatCut(t *testing.T) {
 			r.final("u2", "可以，你安排吧。")
 			waitFor(t, "the caller's turn to be asked for", func() bool { return len(r.hold.answers()) == 2 })
 			r.assertAgreed(t, r.agreesNow(t))
+		})
+	}
+	// An echo ends only after the audio it echoes: the question has played out
+	// by the time the held words are known, and the speech cuts nothing.
+	for _, verdict := range []echoprobe.Verdict{echoprobe.VerdictEcho, echoprobe.VerdictNotEcho, echoprobe.VerdictUnknown} {
+		t.Run(fmt.Sprintf("held speech over a question that plays out, %s", verdict), func(t *testing.T) {
+			r := newEchoRig(t, provider.OpenAIProfile())
+			r.asks(t)
+			r.ended()
+			r.hears(t, verdict)
+			r.callerSpoke("u1")
+			waitFor(t, "the speech to be held", func() bool {
+				return strings.Contains(r.sessionLogs.String(), "holding speech over the bot's audio")
+			})
+			r.leg.play(r.leg.Pending())
+			r.final("u1", noise)
+			waitFor(t, "the turn to be asked for", func() bool { return len(r.hold.answers()) == 1 })
+			if out := r.agreesNow(t); verdict == echoprobe.VerdictEcho {
+				r.assertEcho(t, 1, out, askAgain)
+			} else {
+				r.assertAgreed(t, out)
+			}
+			if strings.Contains(r.sessionLogs.String(), "took the floor back") {
+				t.Error("the speech cut the bot; the question should have played out")
+			}
 		})
 	}
 	t.Run("an earlier turn's audio", func(t *testing.T) {

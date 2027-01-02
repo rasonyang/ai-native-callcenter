@@ -790,17 +790,29 @@ func (r *Runtime) RefuseAsUnconfirmed(name string) string {
 	return Failed(reason, r.phasePreamble()+r.engine.Instruction()).asToolOutput()
 }
 
+// EchoNext is what RefuseAsEcho tells the model to do next.
+type EchoNext int
+
+const (
+	// EchoAskAgain: ask the question again and wait for the answer.
+	EchoAskAgain EchoNext = iota
+	// EchoCloseCall: the question has been asked again as often as the rule
+	// allows; stop asking and close the call politely.
+	EchoCloseCall
+	// EchoAskNothing: the call is ending already; there is no turn left to ask
+	// or to answer in.
+	EchoAskNothing
+)
+
 // RefuseAsEcho is the answer to a tool that would record the customer's
 // interest when the words it answered began with the bot's own voice coming
 // back down the line (#1259), whether or not it cut the question: the customer
-// said nothing to it. A refusal as a conversation, ok=0; nothing runs. The
-// model is told to ask its question again, with the phase's instruction as the
-// way on; isClosing, once that has been tried as often as the rule allows,
-// tells it to stop asking and close the call politely, with no hint, as in
-// RefuseAsOfferNeverHeard, and that an answer of the customer's own before the
-// end still counts. Like RefuseAsAcknowledgement it names no answer
-// word. It logs nothing.
-func (r *Runtime) RefuseAsEcho(name string, isClosing bool) string {
+// said nothing to it. A refusal as a conversation, ok=0; nothing runs. On
+// EchoAskAgain the phase's instruction is the way on. The others carry no hint,
+// as in RefuseAsOfferNeverHeard; EchoCloseCall also says that an answer of the
+// customer's own before the end still counts. Like RefuseAsAcknowledgement it
+// names no answer word. It logs nothing.
+func (r *Runtime) RefuseAsEcho(name string, next EchoNext) string {
 	isZH := r.engine.Lang() == LangZH
 	reason := "what was heard was your own voice coming back down the line, not the caller: " +
 		"they have not answered your question, so " + name +
@@ -809,7 +821,15 @@ func (r *Runtime) RefuseAsEcho(name string, isClosing bool) string {
 		reason = "刚才听到的是你自己的声音从线路上传了回来,不是来电者在说话:对方还没有回答你的问题," +
 			"所以没有执行 " + name + ",也没有记录任何意向。"
 	}
-	if isClosing {
+	switch next {
+	case EchoAskNothing:
+		if isZH {
+			reason += "通话正在结束,什么都不用再问,让它正常结束"
+		} else {
+			reason += "The call is already ending: ask nothing more and let it end"
+		}
+		return Failed(reason, "").asToolOutput()
+	case EchoCloseCall:
 		if isZH {
 			reason += "这条线路上问题问不清楚,不要再问了。礼貌地感谢对方、道别并结束通话。" +
 				"如果在这之前对方自己回答了这个问题,那个回答仍然有效,照常执行 " + name

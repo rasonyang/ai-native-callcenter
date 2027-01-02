@@ -136,8 +136,8 @@ func (s *Session) finishEchoProbe() {
 // it asks whether the last 600 ms of uplink are the bot's own voice coming
 // back, adds isEchoLikely to the log attributes of the line that reports the
 // speech, and reports whether it is an echo. isCut says the speech cut the bot,
-// and only then is the verdict counted: speech the barge-in guard ignored
-// interrupted nothing. It changes nothing about the interruption: an echo cuts
+// and only then is the verdict counted: speech that is held, or that the
+// barge-in guard ignored, has interrupted nothing. It changes nothing about the interruption: an echo cuts
 // as speech does, and the callers mark the caller utterance that began with it
 // for the lead guard (#1259, noteProviderEcho, noteEcho). On a cut, every
 // caller runs it after the flush and after the provider is told (the waveform
